@@ -1,9 +1,29 @@
 const rawBaseUrl = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
 
+const PLACEHOLDER_API_HOSTS = new Set([
+  'your-render-service-name.onrender.com',
+  'your-render-service.onrender.com',
+  'your-api.onrender.com',
+  'your-backend.onrender.com',
+  'example.com',
+  'api.example.com',
+]);
+
+function isPlaceholderApiHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  return PLACEHOLDER_API_HOSTS.has(host) || host.includes('your-render-service');
+}
+
 function validateApiBaseUrl(url: string): string {
   if (!url) return '';
   try {
     const parsed = new URL(url);
+    if (isPlaceholderApiHost(parsed.hostname)) {
+      console.error(
+        `[API Client] VITE_API_BASE_URL is set to the placeholder "${parsed.hostname}". Replace it with your real Render backend URL.`
+      );
+      return '';
+    }
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.origin + parsed.pathname.replace(/\/+$/, '');
     }
@@ -11,7 +31,7 @@ function validateApiBaseUrl(url: string): string {
     // Ignore malformed base URL and warn in console
   }
   console.warn(
-    '[API Client] VITE_API_BASE_URL is invalid. Expected an http(s) URL such as https://ithuteng-api.onrender.com.'
+    '[API Client] VITE_API_BASE_URL is invalid. Expected an http(s) URL pointing to your live Render service.'
   );
   return '';
 }
@@ -34,7 +54,10 @@ export function isApiBaseConfigured(): boolean {
 }
 
 export function getApiMisconfigurationMessage(): string {
-  return 'Backend API URL (VITE_API_BASE_URL) is not configured for this deployed frontend. Set VITE_API_BASE_URL to your Render backend URL (for example https://ithuteng-lms-api.onrender.com) in Vercel Environment Variables and redeploy.';
+  if (rawBaseUrl) {
+    return `VITE_API_BASE_URL ("${rawBaseUrl}") is a placeholder or invalid URL. Replace it in Vercel Environment Variables with your actual live Render service URL from the Render dashboard, then redeploy.`;
+  }
+  return 'Backend API URL (VITE_API_BASE_URL) is not configured for this deployed frontend. Set VITE_API_BASE_URL to your live Render service URL in Vercel Environment Variables and redeploy.';
 }
 
 export function resolveApiUrl(pathOrUrl: string): string {
