@@ -1,0 +1,544 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password'
+      );
+    }
+
+    function isAdmin() {
+      return request.auth != null && request.auth.token.email_verified == true && (
+        (request.auth.token.email != null && request.auth.token.email.lower() in ['maven8562@gmail.com', 'richardramashala6@gmail.com']) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActive() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isTeacher() {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return u.status == 'active' && u.role == 'teacher';
+    }
+
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && adminUid.size() <= 128;
+    }
+
+    match /userInvites/{inviteId} {
+      allow get: if request.auth != null && (
+        isAdmin() ||
+        inviteId == request.auth.token.email.lower().replace('[^a-z0-9]', '_')
+      );
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        request.resource.data.id == inviteId &&
+        request.resource.data.role in ['admin', 'teacher', 'learner', 'parent'] &&
+        request.resource.data.status in ['active', 'inactive', 'restricted'] &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'authUid', 'email', 'fullName', 'username', 'role', 'schoolPhase', 'grade', 'streamId', 'streamName', 'homeLanguageId', 'status', 'subjectIds', 'teachingAssignments', 'groupIds', 'directoryId', 'createdByUid', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() &&
+        request.resource.data.id == inviteId &&
+        request.resource.data.role in ['admin', 'teacher', 'learner', 'parent'] &&
+        request.resource.data.status in ['active', 'inactive', 'restricted'] &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /users/{uid} {
+      allow get: if request.auth != null && (isAdmin() || request.auth.uid == uid);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if request.auth != null &&
+        request.resource.data.uid == uid &&
+        request.resource.data.role in ['admin', 'teacher', 'learner', 'parent'] &&
+        request.resource.data.status in ['active', 'inactive', 'restricted'] &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['uid', 'email', 'fullName', 'username', 'schoolPhase', 'grade', 'streamId', 'streamName', 'homeLanguageId', 'role', 'phone', 'status', 'mustChangePasscode', 'passcodeHash', 'subjectIds', 'teachingAssignments', 'groupIds', 'linkedParentUids', 'linkedChildUids', 'streakDays', 'badges', 'createdAt', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            request.auth.uid == uid &&
+            get(/databases/$(database)/documents/userInvites/$(request.auth.token.email.lower().replace('[^a-z0-9]', '_'))).data.status == 'active' &&
+            request.resource.data.role == get(/databases/$(database)/documents/userInvites/$(request.auth.token.email.lower().replace('[^a-z0-9]', '_'))).data.role &&
+            request.resource.data.status == 'active'
+          )
+        );
+      allow update: if isSignedIn() &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            request.auth.uid == uid &&
+            request.resource.data.role == resource.data.role &&
+            request.resource.data.status == resource.data.status &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phone', 'mustChangePasscode', 'passcodeHash', 'streakDays', 'badges', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /directory/{profileId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || isTeacher() || (isActive() && (
+          resource.data.authUid == request.auth.uid ||
+          resource.data.role in ['teacher', 'admin'] ||
+          request.auth.uid in resource.data.teacherIds ||
+          request.auth.uid in resource.data.parentIds
+        ))
+      );
+      allow create: if isAdmin() &&
+        request.resource.data.id == profileId &&
+        request.resource.data.role in ['admin', 'teacher', 'learner', 'parent'] &&
+        request.resource.data.status in ['active', 'inactive', 'restricted'] &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'authUid', 'email', 'fullName', 'username', 'role', 'schoolPhase', 'grade', 'streamId', 'streamName', 'homeLanguageId', 'status', 'subjectIds', 'teachingAssignments', 'groupIds', 'teacherIds', 'parentIds', 'childIds', 'mustChangePasscode', 'tempPasscodeHint', 'streakDays', 'badges', 'createdByUid', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+        request.resource.data.id == profileId &&
+        request.resource.data.updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isTeacher() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupIds', 'streakDays', 'badges', 'updatedAt'])) ||
+          (isActive() && resource.data.authUid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePasscode', 'streakDays', 'badges', 'updatedAt']))
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /subjects/{subjectId} {
+      allow read: if isAdmin() || (isSignedIn() && isActive());
+      allow create: if isAdmin() &&
+        request.resource.data.id == subjectId &&
+        request.resource.data.phase in ['Foundation', 'Intermediate', 'Senior', 'FET'] &&
+        request.resource.data.status in ['active', 'inactive'] &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'name', 'code', 'phase', 'grades', 'category', 'isHomeLanguage', 'languageLevel', 'officialLanguageName', 'learningAreas', 'topicsByGrade', 'description', 'status', 'accentColor', 'teacherUids', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() && request.resource.data.id == subjectId && request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /gradeBundles/{bundleId} {
+      allow read: if isAdmin() || (isSignedIn() && isActive());
+      allow create, update: if isAdmin() &&
+        request.resource.data.id == bundleId &&
+        request.resource.data.phase in ['Foundation', 'Intermediate', 'Senior', 'FET'] &&
+        request.resource.data.updatedByUid == request.auth.uid &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'grade', 'phase', 'autoSubjectIds', 'updatedByUid', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /subjectStreams/{streamId} {
+      allow read: if isAdmin() || (isSignedIn() && isActive());
+      allow create: if isAdmin() &&
+        request.resource.data.id == streamId &&
+        request.resource.data.phase in ['Foundation', 'Intermediate', 'Senior', 'FET'] &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'name', 'grade', 'phase', 'compulsorySubjectIds', 'streamSubjectIds', 'subjectIds', 'description', 'createdByUid', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'grade', 'phase', 'compulsorySubjectIds', 'streamSubjectIds', 'subjectIds', 'description', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /curriculumConfig/{configId} {
+      allow get: if isAdmin() || (isSignedIn() && isActive());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        request.resource.data.id == configId &&
+        request.resource.data.updatedByUid == request.auth.uid &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'activeTerm', 'terms', 'enabledLanguages', 'updatedByUid', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /timetableSlots/{slotId} {
+      allow read: if isAdmin() || (isSignedIn() && isActive());
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == slotId &&
+        request.resource.data.dayOfWeek in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'dayOfWeek', 'startTime', 'endTime', 'grade', 'phase', 'subjectId', 'subjectName', 'teacherName', 'roomOrLink', 'instructions', 'groupId', 'createdByUid', 'createdAt']);
+      allow update: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.createdByUid == resource.data.createdByUid &&
+        request.resource.data.dayOfWeek in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dayOfWeek', 'startTime', 'endTime', 'grade', 'phase', 'subjectId', 'subjectName', 'teacherName', 'roomOrLink', 'instructions', 'groupId']);
+      allow delete: if isAdmin() || (isSignedIn() && isTeacher() && resource.data.createdByUid == request.auth.uid);
+    }
+
+    match /groups/{groupId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || (isActive() && (resource.data.createdByUid == request.auth.uid || request.auth.uid in resource.data.teacherIds || request.auth.uid in resource.data.learnerIds))
+      );
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == groupId &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'name', 'grade', 'description', 'subjectIds', 'teacherIds', 'learnerIds', 'createdByUid', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.createdByUid == resource.data.createdByUid &&
+        request.resource.data.updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isTeacher() && request.auth.uid in resource.data.teacherIds && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'learnerIds', 'subjectIds', 'updatedAt']))
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /lessons/{lessonId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || (isActive() && (resource.data.teacherUid == request.auth.uid || resource.data.isPublished == true))
+      );
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == lessonId &&
+        request.resource.data.materialType in ['lesson', 'pdf', 'word', 'slides', 'worksheet', 'revision_guide', 'past_paper', 'video', 'image'] &&
+        request.resource.data.teacherUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'subjectId', 'grade', 'term', 'topic', 'moduleTitle', 'title', 'description', 'content', 'materialType', 'fileName', 'fileUrl', 'videoUrl', 'videoPlatform', 'priority', 'orderIndex', 'isPublished', 'teacherUid', 'teacherName', 'groupIds', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.teacherUid == resource.data.teacherUid &&
+        request.resource.data.updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isTeacher() && resource.data.teacherUid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['subjectId', 'grade', 'term', 'topic', 'moduleTitle', 'title', 'description', 'content', 'materialType', 'fileName', 'fileUrl', 'videoUrl', 'videoPlatform', 'priority', 'orderIndex', 'isPublished', 'groupIds', 'updatedAt']))
+        );
+      allow delete: if isAdmin() || (isSignedIn() && isTeacher() && resource.data.teacherUid == request.auth.uid);
+    }
+
+    match /lessonProgress/{progressId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || isTeacher() || (isActive() && (
+          resource.data.learnerUid == request.auth.uid ||
+          request.auth.uid in resource.data.parentUids
+        ))
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.id == progressId &&
+        request.resource.data.progressPercent >= 0 && request.resource.data.progressPercent <= 100 &&
+        (isAdmin() || (isActive() && request.resource.data.learnerUid == request.auth.uid)) &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'lessonId', 'subjectId', 'learnerUid', 'parentUids', 'completed', 'progressPercent', 'updatedAt']);
+      allow update: if isSignedIn() &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.learnerUid == resource.data.learnerUid &&
+        request.resource.data.updatedAt == request.time &&
+        (isAdmin() || (isActive() && resource.data.learnerUid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['parentUids', 'completed', 'progressPercent', 'updatedAt'])));
+      allow delete: if isAdmin();
+    }
+
+    match /assessments/{assessmentId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || (isActive() && (resource.data.teacherUid == request.auth.uid || resource.data.status == 'published'))
+      );
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == assessmentId &&
+        request.resource.data.type in ['quiz', 'test', 'assignment', 'revision'] &&
+        request.resource.data.status in ['draft', 'published', 'archived'] &&
+        request.resource.data.teacherUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'title', 'type', 'subjectId', 'grade', 'schoolPhase', 'topic', 'instructions', 'totalMarks', 'passMark', 'timeLimitMinutes', 'openDate', 'closeDate', 'dueDate', 'status', 'aiGenerated', 'allowRetry', 'randomizeQuestions', 'questions', 'teacherUid', 'teacherName', 'groupIds', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.teacherUid == resource.data.teacherUid &&
+        request.resource.data.updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isTeacher() && resource.data.teacherUid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'type', 'subjectId', 'grade', 'schoolPhase', 'topic', 'instructions', 'totalMarks', 'passMark', 'timeLimitMinutes', 'openDate', 'closeDate', 'dueDate', 'status', 'allowRetry', 'randomizeQuestions', 'questions', 'groupIds', 'updatedAt']))
+        );
+      allow delete: if isAdmin() || (isSignedIn() && isTeacher() && resource.data.teacherUid == request.auth.uid);
+    }
+
+    match /submissions/{submissionId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || isTeacher() || (isActive() && (resource.data.learnerUid == request.auth.uid || request.auth.uid in resource.data.parentUids))
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.id == submissionId &&
+        request.resource.data.status in ['in_progress', 'submitted', 'marked'] &&
+        request.resource.data.totalMarks >= 0 &&
+        request.resource.data.finalScore >= 0 &&
+        request.resource.data.finalScore <= request.resource.data.totalMarks &&
+        (isAdmin() || (isActive() && request.resource.data.learnerUid == request.auth.uid)) &&
+        request.resource.data.submittedAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'assessmentId', 'assessmentTitle', 'subjectId', 'learnerUid', 'learnerName', 'parentUids', 'answers', 'autoScore', 'finalScore', 'totalMarks', 'percentage', 'fullscreenExitCount', 'integrityFlagged', 'status', 'teacherFeedback', 'gradedByUid', 'submittedAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.learnerUid == resource.data.learnerUid &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.finalScore >= 0 &&
+        request.resource.data.finalScore <= request.resource.data.totalMarks &&
+        (
+          isAdmin() ||
+          (isTeacher() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['finalScore', 'percentage', 'status', 'teacherFeedback', 'gradedByUid', 'updatedAt'])) ||
+          (isActive() && resource.data.learnerUid == request.auth.uid && request.resource.data.status in ['in_progress', 'submitted', 'marked'] && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answers', 'autoScore', 'finalScore', 'totalMarks', 'percentage', 'fullscreenExitCount', 'integrityFlagged', 'status', 'teacherFeedback', 'gradedByUid', 'updatedAt']))
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /attendance/{recordId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || isTeacher() || (isActive() && (resource.data.learnerUid == request.auth.uid || request.auth.uid in resource.data.parentUids))
+      );
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == recordId &&
+        request.resource.data.status in ['present', 'absent', 'late'] &&
+        request.resource.data.recordedByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'date', 'groupId', 'subjectId', 'learnerUid', 'learnerName', 'parentUids', 'status', 'notes', 'recordedByUid', 'createdAt']);
+      allow update: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.status in ['present', 'absent', 'late'] &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'notes']);
+      allow delete: if isAdmin();
+    }
+
+    match /calendarEvents/{eventId} {
+      allow read: if isAdmin() || (isSignedIn() && isActive());
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == eventId &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'title', 'description', 'eventType', 'startDate', 'endDate', 'subjectId', 'audience', 'groupIds', 'createdByUid', 'createdAt']);
+      allow update: if isSignedIn() && (isAdmin() || (isTeacher() && resource.data.createdByUid == request.auth.uid)) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'eventType', 'startDate', 'endDate', 'subjectId', 'audience', 'groupIds']);
+      allow delete: if isAdmin() || (isSignedIn() && isTeacher() && resource.data.createdByUid == request.auth.uid);
+    }
+
+    match /announcements/{announcementId} {
+      allow read: if isAdmin() || (isSignedIn() && isActive());
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == announcementId &&
+        request.resource.data.authorUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'title', 'body', 'category', 'imageUrl', 'attachmentName', 'targetAudience', 'groupIds', 'publishDate', 'expiryDate', 'pinned', 'authorUid', 'authorName', 'createdAt']);
+      allow update: if isSignedIn() && (isAdmin() || (isTeacher() && resource.data.authorUid == request.auth.uid)) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'body', 'category', 'imageUrl', 'attachmentName', 'targetAudience', 'groupIds', 'publishDate', 'expiryDate', 'pinned']);
+      allow delete: if isAdmin() || (isSignedIn() && isTeacher() && resource.data.authorUid == request.auth.uid);
+    }
+
+    match /fees/{feeId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || (isActive() && (resource.data.learnerUid == request.auth.uid || request.auth.uid in resource.data.parentUids))
+      );
+      allow create: if isAdmin() &&
+        request.resource.data.id == feeId &&
+        request.resource.data.amountZar >= 0 &&
+        request.resource.data.status in ['unpaid', 'paid', 'partial'] &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'learnerUid', 'learnerName', 'parentUids', 'amountZar', 'description', 'dueDate', 'status', 'message', 'createdByUid', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amountZar', 'description', 'dueDate', 'status', 'message', 'parentUids', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && (isAdmin() || (isActive() && resource.data.recipientUid == request.auth.uid));
+      allow create: if isSignedIn() &&
+        request.resource.data.id == notificationId &&
+        request.resource.data.recipientUid is string &&
+        request.resource.data.recipientUid.size() <= 128 &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() <= 160 &&
+        request.resource.data.body is string &&
+        request.resource.data.body.size() <= 500 &&
+        request.resource.data.type in ['lesson', 'assessment', 'feedback', 'announcement', 'chat', 'fee', 'ai_report'] &&
+        request.resource.data.read == false &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'recipientUid', 'title', 'body', 'type', 'read', 'linkTab', 'createdByUid', 'createdAt']) &&
+        (
+          isAdmin() ||
+          isTeacher() ||
+          (isActive() && request.resource.data.type in ['chat', 'feedback'])
+        );
+      allow update: if isSignedIn() &&
+        request.resource.data.id == resource.data.id &&
+        (isAdmin() || (isActive() && resource.data.recipientUid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])));
+      allow delete: if isAdmin() || (isSignedIn() && isActive() && resource.data.recipientUid == request.auth.uid);
+    }
+
+    match /chatRooms/{roomId} {
+      allow read: if isSignedIn() && (isAdmin() || (isActive() && (resource.data.createdByUid == request.auth.uid || request.auth.uid in resource.data.participantUids)));
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == roomId &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'name', 'type', 'subjectId', 'participantUids', 'isLocked', 'createdByUid', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.updatedAt == request.time &&
+        (isAdmin() || (request.auth.uid in resource.data.participantUids && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'participantUids', 'isLocked', 'updatedAt'])));
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && (
+          isAdmin() || (isActive() && (
+            request.auth.uid in get(/databases/$(database)/documents/chatRooms/$(roomId)).data.participantUids ||
+            get(/databases/$(database)/documents/chatRooms/$(roomId)).data.createdByUid == request.auth.uid
+          ))
+        );
+        allow create: if isSignedIn() &&
+          request.resource.data.id == messageId &&
+          request.resource.data.senderUid == request.auth.uid &&
+          request.resource.data.text.size() <= 2000 &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.keys().hasOnly(['id', 'senderUid', 'senderName', 'senderRole', 'text', 'attachmentUrl', 'replyToId', 'replyToSender', 'replyToText', 'reactions', 'deleted', 'deletedByUid', 'flagged', 'flagReason', 'moderationStatus', 'createdAt']) &&
+          (
+            isAdmin() ||
+            (isActive() &&
+              (request.auth.uid in get(/databases/$(database)/documents/chatRooms/$(roomId)).data.participantUids ||
+               get(/databases/$(database)/documents/chatRooms/$(roomId)).data.createdByUid == request.auth.uid) &&
+              get(/databases/$(database)/documents/chatRooms/$(roomId)).data.isLocked == false)
+          );
+        allow update: if isSignedIn() &&
+          request.resource.data.id == resource.data.id &&
+          (
+            (isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['flagged', 'flagReason', 'moderationStatus', 'text', 'attachmentUrl', 'deleted', 'deletedByUid', 'edited', 'editedAt'])) ||
+            (isActive() &&
+              (request.auth.uid in get(/databases/$(database)/documents/chatRooms/$(roomId)).data.participantUids ||
+               get(/databases/$(database)/documents/chatRooms/$(roomId)).data.createdByUid == request.auth.uid) &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])) ||
+            (isActive() &&
+              resource.data.senderUid == request.auth.uid &&
+              resource.data.deleted != true &&
+              request.resource.data.edited == true &&
+              request.resource.data.editedAt == request.time &&
+              request.resource.data.text is string &&
+              request.resource.data.text.size() > 0 &&
+              request.resource.data.text.size() <= 2000 &&
+              request.resource.data.moderationStatus in ['clean', 'flagged'] &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited', 'editedAt', 'flagged', 'flagReason', 'moderationStatus'])) ||
+            (isActive() &&
+              resource.data.senderUid == request.auth.uid &&
+              request.resource.data.deleted == true &&
+              request.resource.data.deletedByUid == request.auth.uid &&
+              request.resource.data.text == 'This message was deleted' &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted', 'deletedByUid', 'text', 'attachmentUrl', 'moderationStatus']))
+          );
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /moderationConfig/{configId} {
+      allow get: if isAdmin() || (isSignedIn() && isActive());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        request.resource.data.updatedByUid == request.auth.uid &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['allowAiAnalysis', 'enableTeacherAiReports', 'enableLearnerAiInsights', 'enableParentAiReports', 'requireAdminApprovalForParentAi', 'enableAiChatModeration', 'enableLeaderboards', 'allowLearnerChatImages', 'blockedWords', 'updatedByUid', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /aiReports/{reportId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || isTeacher() || (isActive() && (
+          resource.data.targetUid == request.auth.uid ||
+          (request.auth.uid in resource.data.parentUids && resource.data.approvedForParent == true)
+        ))
+      );
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == reportId &&
+        request.resource.data.generatedByUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        (isAdmin() || request.resource.data.approvedForParent == false) &&
+        request.resource.data.keys().hasOnly(['id', 'targetType', 'targetUid', 'targetName', 'parentUids', 'subjectId', 'statusLabel', 'summary', 'recommendations', 'approvedForParent', 'generatedByUid', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['approvedForParent', 'summary', 'recommendations', 'statusLabel', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /parentFeedback/{feedbackId} {
+      allow read: if isSignedIn() && (isAdmin() || isTeacher() || (isActive() && resource.data.parentUid == request.auth.uid));
+      allow create: if isSignedIn() &&
+        request.resource.data.id == feedbackId &&
+        (isAdmin() || (isActive() && request.resource.data.parentUid == request.auth.uid)) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'parentUid', 'parentName', 'childUid', 'childName', 'satisfaction', 'comment', 'createdAt']);
+      allow update, delete: if isAdmin();
+    }
+
+    match /studyPlanner/{itemId} {
+      allow read: if isSignedIn() && (isAdmin() || (isActive() && resource.data.learnerUid == request.auth.uid));
+      allow create: if isSignedIn() &&
+        request.resource.data.id == itemId &&
+        (isAdmin() || (isActive() && request.resource.data.learnerUid == request.auth.uid)) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'learnerUid', 'title', 'subjectId', 'dueDate', 'priority', 'completed', 'createdAt']);
+      allow update: if isSignedIn() &&
+        request.resource.data.id == resource.data.id &&
+        (isAdmin() || (isActive() && resource.data.learnerUid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'subjectId', 'dueDate', 'priority', 'completed'])));
+      allow delete: if isAdmin() || (isSignedIn() && isActive() && resource.data.learnerUid == request.auth.uid);
+    }
+
+    match /leaderboardEntries/{entryId} {
+      allow read: if isAdmin() || (isSignedIn() && isActive());
+      allow create, update: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == entryId &&
+        request.resource.data.averageScore >= 0 && request.resource.data.averageScore <= 100 &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'subjectId', 'grade', 'learnerUid', 'maskedName', 'averageScore', 'assessmentsCount', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isSignedIn() && (isAdmin() || isTeacher()) &&
+        request.resource.data.id == logId &&
+        request.resource.data.actorUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'actorUid', 'actorName', 'action', 'target', 'details', 'createdAt']);
+      allow update, delete: if false;
+    }
+
+    match /appSettings/{settingId} {
+      allow get: if isAdmin() || (isSignedIn() && isActive());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        request.resource.data.id == settingId &&
+        request.resource.data.updatedByUid == request.auth.uid &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['id', 'demoLoaded', 'demoRemovedByAdmin', 'updatedByUid', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+  }
+}

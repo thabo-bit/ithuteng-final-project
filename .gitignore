@@ -1,0 +1,21 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Generated files
+dev-dist/
+.firebase/
+.vercel/
+
+# Secrets
+*.pem
+service-account*.json
+
+firebase-applet-config.json
+
+.aistudio/

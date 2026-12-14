@@ -1,0 +1,1134 @@
+# ITHUTENG EXTRA LESSONS — COMPLETE AI-POWERED LEARNING MANAGEMENT SYSTEM
+
+## ROLE AND PROJECT VISION
+
+Act as a senior software architect, world-class UI/UX designer, full-stack developer, educational technology specialist and AI integration engineer.
+
+Your task is to design and build a complete, modern, intelligent educational platform called:
+
+**ITHUTENG EXTRA LESSONS**
+
+I want a fully functional Learning Management System (LMS), inspired by Moodle, but with a much more modern, friendly, visually attractive and easy-to-use experience.
+
+This is not just an informational school website. It is a complete online learning environment where learners access lessons, complete assessments, communicate with teachers, monitor their academic performance and receive important updates.
+
+Parents must be able to monitor their children's academic progress, teachers must be able to manage their assigned learners, and administrators must have complete control over the platform.
+
+Integrate Google Gemini AI to analyse educational performance, identify struggling learners, generate assessments and provide intelligent learning recommendations.
+
+Build this as a real application with a database, authentication, role-based access control and working features.
+
+Do not create a static demonstration with buttons that do nothing.
+
+---
+
+# 1. VISUAL IDENTITY AND DESIGN SYSTEM
+
+Create a beautiful, welcoming and modern educational brand.
+
+The platform should feel:
+- Friendly and welcoming to children.
+- Professional and trustworthy to parents.
+- Efficient and intelligent for teachers.
+- Powerful and organised for administrators.
+
+### Colour theme
+
+Use a carefully selected educational colour palette.
+
+Suggested colours:
+- Primary: Deep educational blue (#2457A6).
+- Secondary: Fresh teal (#25A89A).
+- Accent: Warm yellow (#FFC857).
+- Background: Soft off-white (#F6F8FC).
+- Cards: White (#FFFFFF).
+- Text: Dark navy (#26334A).
+- Success: Soft green.
+- Warning: Warm orange.
+- Danger: Soft red.
+
+Use colours consistently. Avoid overly bright backgrounds and excessive gradients.
+
+### Fonts
+
+Use beautiful, readable fonts:
+- Headings: Poppins.
+- Body text: Inter.
+- Numbers and analytics: Inter.
+
+### Visual elements
+
+Use high-quality educational illustrations and cartoon-style images sourced from appropriate external image libraries.
+
+Include:
+- Cartoon learners studying.
+- Books and notebooks.
+- Mathematics illustrations.
+- Science and technology illustrations.
+- Graduation illustrations.
+- Teachers helping learners.
+- Educational icons.
+- Motivational illustrations.
+
+Use illustrations strategically. Do not overcrowd the interface.
+
+Add inspiring educational quotes throughout the platform.
+
+Examples:
+- "Education is the key to unlocking your potential."
+- "Every expert was once a beginner."
+- "Small progress every day leads to big achievements."
+- "Your future is created by what you learn today."
+
+Display different motivational quotes on dashboards and login pages.
+
+---
+
+# 2. USER ROLES AND ACCOUNT MANAGEMENT
+
+There must be FOUR main user roles.
+
+1. Administrator.
+2. Teacher.
+3. Learner.
+4. Parent.
+
+Each role must have its own dashboard, permissions, navigation and available features.
+
+### ADMINISTRATOR
+
+The administrator controls the entire platform.
+
+Admin capabilities:
+
+- Create learner accounts.
+- Create teacher accounts.
+- Create parent accounts.
+- Generate usernames and temporary passwords.
+- Reset passwords.
+- Activate and deactivate accounts.
+- Assign parents to their children.
+- Assign teachers to learners.
+- Create teacher groups and learner groups.
+- Manage subjects.
+- Manage classes.
+- Manage learning materials.
+- Manage announcements.
+- Manage fees and payment reminders.
+- Manage chat permissions.
+- Monitor learner performance.
+- View platform-wide analytics.
+- Manage AI settings.
+- Control which AI reports are shared.
+- Manage notifications.
+- View activity logs.
+
+Account creation must be simple.
+
+When creating a learner, the administrator should be able to:
+- Enter learner details.
+- Select their grade or level.
+- Select their subjects.
+- Assign their parent.
+- Assign them to a teacher group.
+- Generate login credentials.
+
+Allow administrators to import multiple learners using a CSV or Excel file.
+
+Provide bulk assignment tools so assigning learners to teachers is quick and easy.
+
+### TEACHER
+
+Teachers must have their own dashboard.
+
+Teachers should only see learners assigned to them unless an administrator grants additional access.
+
+Teacher features:
+
+- View assigned learners.
+- Create and manage learner groups.
+- Upload lessons.
+- Upload learning materials.
+- Create quizzes.
+- Create tests.
+- Create assignments.
+- Create revision activities.
+- Schedule upcoming lessons.
+- View submitted work.
+- Mark assignments.
+- Record marks.
+- Give feedback.
+- View learner performance.
+- Access Gemini AI insights.
+- Communicate with learners.
+- Create group chats.
+- Send announcements to assigned groups.
+- View upcoming teaching activities.
+- Download performance reports.
+
+Teachers should be able to easily filter learners by:
+- Group.
+- Subject.
+- Performance.
+- Assessment results.
+- Pending work.
+- Attendance.
+
+### LEARNER
+
+Learners must have a simple, welcoming and interactive dashboard.
+
+Learner features:
+
+- View enrolled subjects.
+- Access lessons.
+- Watch educational videos.
+- Download learning materials.
+- Complete quizzes.
+- Complete tests.
+- Submit assignments.
+- View marks.
+- View teacher feedback.
+- View upcoming activities.
+- View calendar.
+- Receive notifications.
+- Chat with teachers.
+- Participate in authorised group discussions.
+- View their academic progress.
+- View their own learning recommendations.
+- View subject leaderboards anonymously.
+- Access revision materials.
+
+Make the learner experience encouraging rather than intimidating.
+
+Display a personalised welcome message, daily motivation and a clear overview of what they need to complete.
+
+### PARENT
+
+Parents must have their own dashboard.
+
+A parent can be connected to one or more children.
+
+Parent features:
+
+- View their child's academic progress.
+- View subject performance.
+- View assessment results.
+- View teacher feedback.
+- View upcoming lessons.
+- View attendance records.
+- View pending assignments.
+- Receive announcements.
+- Receive fee reminders.
+- View payment status.
+- Communicate with authorised teachers.
+- Receive AI-generated progress summaries when shared by the administrator.
+- Give feedback about their child's progress.
+
+Include a parent satisfaction feature.
+
+For example:
+
+"Are you happy with your child's progress?"
+
+Allow parents to respond:
+- Very happy.
+- Satisfied.
+- Needs improvement.
+- I would like to speak to the teacher.
+
+Allow parents to leave additional comments.
+
+Parents must only see their own children's information.
+
+---
+
+# 3. SUBJECT MANAGEMENT
+
+Create dedicated subject sections.
+
+The platform must initially support:
+
+1. Mathematics.
+2. Mathematical Literacy.
+3. English.
+4. Social Sciences.
+5. Life Orientation.
+6. Technology (TEC).
+
+Every subject must have its own learning environment.
+
+Inside each subject, include:
+
+- Subject overview.
+- Learning modules.
+- Lessons.
+- Study materials.
+- Video lessons.
+- Quizzes.
+- Tests.
+- Assignments.
+- Revision exercises.
+- Upcoming activities.
+- Learner progress.
+- Teacher announcements.
+
+Organise content by grade, topic, term and learning module.
+
+Allow administrators to add, edit or remove subjects.
+
+Teachers should only upload content for subjects they are authorised to teach.
+
+---
+
+# 4. LESSON MANAGEMENT AND LEARNING MATERIALS
+
+Build a complete lesson management system similar to Moodle.
+
+Teachers must be able to upload:
+
+- PDF documents.
+- Word documents.
+- PowerPoint presentations.
+- Images.
+- Notes.
+- Worksheets.
+- Revision guides.
+- Past examination papers.
+- Video links.
+- Other educational files.
+
+Allow teachers to organise uploaded content into:
+
+- Subject.
+- Grade.
+- Term.
+- Topic.
+- Lesson.
+- Learning module.
+
+### Priority management
+
+Teachers must be able to rank learning materials based on priority.
+
+For example:
+- High priority: Important examination preparation.
+- Medium priority: Upcoming assessment preparation.
+- Normal priority: Additional study resources.
+
+Display priority labels clearly.
+
+Teachers should be able to reorder materials easily.
+
+Learners should immediately see which materials they need to focus on.
+
+### Lesson completion
+
+Allow learners to:
+- Open lessons.
+- Mark lessons as completed.
+- Resume unfinished lessons.
+- Track learning progress.
+- View required reading.
+- Complete activities attached to lessons.
+
+Teachers must be able to monitor lesson completion.
+
+---
+
+# 5. VIDEO LEARNING AND FACEBOOK INTEGRATION
+
+Include a dedicated video learning feature.
+
+Teachers and administrators should be able to add educational videos using:
+
+- Facebook video links.
+- YouTube links.
+- Other supported video URLs.
+
+Support embedding publicly accessible Facebook videos where Facebook's embedding permissions allow it.
+
+Do not scrape or download Facebook videos.
+
+Display videos inside a beautiful learning interface.
+
+Each video should have:
+- Video title.
+- Subject.
+- Description.
+- Related lesson.
+- Teacher information.
+- Completion status where supported.
+
+Include a video library where learners can find educational content by subject and topic.
+
+---
+
+# 6. QUIZZES, TESTS AND ASSESSMENTS
+
+Build a complete assessment management system.
+
+Teachers must be able to create assessments manually or with Gemini AI assistance.
+
+Support different question types:
+
+- Multiple choice.
+- True or false.
+- Short answer.
+- Long answer.
+- Fill in the blanks.
+- Matching questions.
+- Mathematical questions.
+- Questions containing images.
+- Questions containing diagrams.
+
+Teachers must be able to:
+
+- Create quizzes.
+- Create formal tests.
+- Set assessment dates.
+- Set time limits.
+- Set total marks.
+- Set pass marks.
+- Set instructions.
+- Set question difficulty.
+- Randomise questions.
+- Select whether learners can retry.
+- Set submission deadlines.
+
+Learners should have a clean examination interface.
+
+Include:
+- Question navigation.
+- Progress indicators.
+- Timer when required.
+- Save progress.
+- Submit confirmation.
+- Results page.
+
+Automatically mark objective questions.
+
+Allow teachers to review and mark written answers.
+
+Keep assessment history for each learner.
+
+---
+
+# 7. GOOGLE GEMINI AI — INTELLIGENT LEARNING SYSTEM
+
+This is one of the most important features of the platform.
+
+Integrate Google Gemini AI using a secure backend integration.
+
+The AI must analyse actual educational data stored in the database.
+
+It should consider:
+
+- Assessment marks.
+- Quiz results.
+- Test results.
+- Assignment submissions.
+- Subject performance.
+- Lesson completion.
+- Attendance records.
+- Historical performance.
+- Improvement or decline over time.
+
+### AI learner analysis
+
+Gemini should identify:
+
+- Learners who are struggling.
+- Subjects where learners need additional support.
+- Learners whose marks are declining.
+- Learners who consistently perform well.
+- Learners who are improving.
+- Learners who have incomplete work.
+- Learners who may need additional revision.
+
+Do not label learners as failures.
+
+Use supportive descriptions such as:
+- Needs additional support.
+- Improving.
+- Performing well.
+- Requires teacher attention.
+- At risk of falling behind.
+
+### Teacher AI dashboard
+
+Give teachers an AI-powered overview of their assigned learners.
+
+Example:
+
+"AI Learning Insights"
+
+- 5 learners need additional Mathematics support.
+- 3 learners have shown improvement in English.
+- 4 learners have outstanding assignments.
+- Social Sciences has the lowest average performance in this group.
+
+Allow the teacher to click on each insight to view supporting data.
+
+### Individual learner analysis
+
+Provide individual learner reports.
+
+Example:
+
+"Mathematics Performance Analysis"
+
+The learner has improved in basic algebra but continues to struggle with equations and problem-solving.
+
+Recommended actions:
+1. Assign additional algebra exercises.
+2. Provide a revision lesson.
+3. Schedule a short revision session.
+4. Reassess understanding after completion.
+
+### Parent AI reports
+
+Generate easy-to-understand summaries for parents.
+
+Avoid complicated educational terminology.
+
+Example:
+
+"Your child is making progress in English. Mathematics requires additional attention, particularly in algebra. The teacher has recommended extra practice."
+
+### Learner AI assistant
+
+Include a learning assistant that can:
+- Explain difficult concepts.
+- Help learners understand questions.
+- Provide practice exercises.
+- Generate revision questions.
+- Explain incorrect answers.
+- Recommend lessons based on performance.
+
+It must guide learners rather than simply give them answers to graded assessments.
+
+### AI assessment generation
+
+Gemini must generate:
+- Practice quizzes.
+- Revision tests.
+- Topic-based assessments.
+- Multiple-choice questions.
+- Mathematics exercises.
+- Examination preparation questions.
+- Different difficulty levels.
+
+Teachers must be able to specify:
+- Subject.
+- Grade.
+- Topic.
+- Number of questions.
+- Difficulty.
+- Total marks.
+- Question types.
+
+IMPORTANT: AI-generated assessments must first be saved as drafts. Teachers must review, edit and approve them before publishing.
+
+### AI report control
+
+The administrator must control AI information sharing.
+
+Include settings for:
+- Allow AI analysis.
+- Enable teacher AI reports.
+- Enable learner AI insights.
+- Enable parent AI reports.
+- Require administrator approval before sharing.
+- Control report visibility.
+
+AI must never automatically publish sensitive learner reports to parents without the configured approval.
+
+AI recommendations must be explainable and based on real recorded data. Never invent marks or claim certainty about a learner's abilities.
+
+---
+
+# 8. ACADEMIC ANALYTICS AND LEADERBOARDS
+
+Create an impressive but simple analytics interface.
+
+Use interactive charts, graphs and visual indicators.
+
+Include:
+- Subject averages.
+- Individual progress.
+- Group performance.
+- Assessment performance.
+- Completion rates.
+- Attendance trends.
+- Improvement over time.
+- Outstanding work.
+- Learners requiring attention.
+
+Provide filtering by subject, teacher, grade, group and date.
+
+### Subject leaderboard
+
+Create a leaderboard for each subject.
+
+Learners should be encouraged to improve without exposing other learners' identities.
+
+IMPORTANT PRIVACY RULE:
+
+- A learner must only see their own full name.
+- Other learner names must be hidden or anonymised.
+- Parents must only see their own children's identities.
+- Teachers may see the identities of their assigned learners.
+- Administrators may view all authorised records.
+
+Example:
+
+1. R*** M*** — 92%
+2. Learner 02 — 87%
+3. Learner 03 — 83%
+4. Learner 04 — 79%
+
+Use a friendly design with medals and achievement icons.
+
+Allow administrators to enable or disable leaderboards.
+
+---
+
+# 9. CALENDAR AND UPCOMING ACTIVITIES
+
+Create a complete academic calendar.
+
+### Learner calendar
+
+Learners should see:
+- Upcoming lessons.
+- Quiz dates.
+- Test dates.
+- Assignment deadlines.
+- Revision sessions.
+- Important announcements.
+- Scheduled activities.
+
+### Teacher calendar
+
+Teachers should see:
+- Upcoming lessons.
+- Assessment dates.
+- Assignment deadlines.
+- Group activities.
+- Marking deadlines.
+- Scheduled revision sessions.
+
+Teachers should be able to create calendar events and assign them to specific learner groups.
+
+### Parent calendar
+
+Parents should see relevant upcoming activities for their children.
+
+Include:
+- Monthly calendar.
+- Weekly calendar.
+- Upcoming activity list.
+- Reminder notifications.
+
+Use different colours to distinguish events.
+
+---
+
+# 10. ANNOUNCEMENTS AND UPDATES
+
+Create a dedicated Updates and Announcements section.
+
+Administrators and authorised teachers must be able to publish updates.
+
+Examples:
+- New learning materials available.
+- Upcoming tests.
+- Changes to lesson schedules.
+- Important school announcements.
+- Fee reminders.
+- Examination preparation.
+- Holiday announcements.
+- General notices.
+
+Allow updates to include:
+- Title.
+- Description.
+- Image.
+- Attachment.
+- Publication date.
+- Expiry date.
+- Target audience.
+
+Allow administrators to send updates to:
+- All users.
+- All learners.
+- Parents.
+- Teachers.
+- Specific groups.
+- Specific individuals.
+
+Display important announcements prominently on dashboards.
+
+---
+
+# 11. CHAT AND COMMUNICATION SYSTEM
+
+Create an integrated messaging system.
+
+Users must be able to communicate according to their permissions.
+
+### Teacher communication
+
+Teachers can:
+- Chat with assigned learners.
+- Create group chats.
+- Create subject discussion groups.
+- Send educational announcements.
+- Share lesson links.
+- Answer learner questions.
+
+### Learner communication
+
+Learners can:
+- Chat with authorised teachers.
+- Participate in approved group discussions.
+- Ask academic questions.
+- Receive teacher feedback.
+
+### Parent communication
+
+Parents can communicate with authorised teachers through an appropriate parent-teacher communication channel.
+
+### Administrator chat controls
+
+Administrators must have moderation controls.
+
+Include:
+- Create chat groups.
+- Add and remove participants.
+- Restrict specific words or phrases.
+- Configure blocked words.
+- Issue warnings.
+- Temporarily restrict messaging.
+- Review reported messages.
+- Monitor moderation activity.
+- Disable group chats when necessary.
+
+Allow administrators to configure AI-assisted chat moderation.
+
+Gemini should be able to flag:
+- Inappropriate language.
+- Bullying.
+- Harassment.
+- Threatening messages.
+- Off-topic discussions where group rules apply.
+
+Provide a warning system.
+
+Example:
+
+"Please keep this conversation respectful and focused on learning."
+
+IMPORTANT:
+AI moderation should flag messages for review or apply clearly configured moderation rules. Do not silently punish learners based solely on an AI decision. Keep an audit trail of moderation actions.
+
+### Image sharing
+
+Allow teachers and administrators to share images and educational attachments in chats.
+
+Learner image uploads must be restricted by default and configurable by administrators.
+
+Support secure file uploads and access controls.
+
+---
+
+# 12. NOTIFICATIONS AND FEE MANAGEMENT
+
+Create a notification centre.
+
+Users should receive notifications for relevant events.
+
+Examples:
+- New lesson uploaded.
+- New quiz available.
+- Upcoming assessment.
+- Assignment deadline approaching.
+- New teacher feedback.
+- New announcement.
+- New chat message.
+- Upcoming lesson.
+- AI progress report available.
+
+### Pending fees
+
+Create a fee notification system controlled by administrators.
+
+Administrators must be able to:
+- Record outstanding fees.
+- Select the learner.
+- Enter the outstanding amount.
+- Enter the due date.
+- Add a message.
+- Send a notification to the learner and parent.
+- Mark fees as paid.
+- View outstanding balances.
+
+Parents and learners should receive clear reminders.
+
+Example:
+
+"Fee Reminder: There is an outstanding balance of R500. Please contact the administration office for payment arrangements."
+
+Do not expose fee information to other parents or learners.
+
+Do not implement automatic payments unless a payment gateway is deliberately integrated later.
+
+---
+
+# 13. GROUP AND STUDENT ASSIGNMENT MANAGEMENT
+
+Make teacher-to-learner assignment one of the easiest administrative tasks.
+
+Build a dedicated group management interface.
+
+Administrators should be able to:
+
+- Create groups.
+- Name groups.
+- Assign teachers.
+- Add learners.
+- Remove learners.
+- Transfer learners between groups.
+- Assign subjects to groups.
+- View group performance.
+- View group attendance.
+
+Include a searchable learner list.
+
+Support bulk selection and drag-and-drop assignment where practical.
+
+Show the number of learners assigned to each teacher.
+
+Prevent accidental duplicate assignments.
+
+Allow a learner to belong to different subject groups where necessary.
+
+---
+
+# 14. DASHBOARD DESIGN
+
+Each role must have a different dashboard.
+
+### Administrator dashboard
+
+Display:
+- Total learners.
+- Total teachers.
+- Active parents.
+- Total groups.
+- Outstanding fees.
+- Recent announcements.
+- Upcoming activities.
+- Overall academic performance.
+- AI insights.
+- Learners requiring attention.
+- Recent platform activity.
+
+### Teacher dashboard
+
+Display:
+- Assigned learners.
+- My groups.
+- Upcoming lessons.
+- Pending assessments.
+- Assignments awaiting marking.
+- Recent learner performance.
+- AI learning insights.
+- Recent messages.
+
+### Learner dashboard
+
+Display:
+- Personal welcome message.
+- My subjects.
+- Upcoming lessons.
+- Pending assignments.
+- Upcoming tests.
+- Learning progress.
+- Recent marks.
+- Notifications.
+- Motivational quote.
+- Personal subject leaderboard position.
+
+### Parent dashboard
+
+Display:
+- My children.
+- Child academic overview.
+- Subject performance.
+- Recent marks.
+- Upcoming activities.
+- Outstanding assignments.
+- Teacher feedback.
+- Fee notifications.
+- Parent satisfaction feedback.
+
+---
+
+# 15. DATABASE AND BACKEND ARCHITECTURE
+
+This must be a real full-stack application.
+
+Use a reliable database and secure backend.
+
+Recommended technology stack:
+
+Frontend:
+- React.
+- TypeScript.
+- Vite.
+- Tailwind CSS.
+- Framer Motion.
+- Lucide React.
+- Recharts for analytics.
+
+Backend:
+- Supabase.
+- PostgreSQL database.
+- Supabase Authentication.
+- Supabase Storage.
+- Row Level Security (RLS).
+- Supabase Realtime for chat and notifications.
+
+AI:
+- Google Gemini API.
+- Secure server-side API integration using Supabase Edge Functions or a suitable backend service.
+
+Create proper database relationships for:
+
+- Users.
+- Roles.
+- Learners.
+- Parents.
+- Teachers.
+- Parent-child relationships.
+- Teacher assignments.
+- Groups.
+- Group memberships.
+- Subjects.
+- Lessons.
+- Learning modules.
+- Learning materials.
+- Assessments.
+- Questions.
+- Assessment attempts.
+- Marks.
+- Assignment submissions.
+- Attendance.
+- Calendar events.
+- Announcements.
+- Notifications.
+- Chat conversations.
+- Chat participants.
+- Chat messages.
+- Blocked words.
+- Moderation warnings.
+- Fee records.
+- AI insights.
+- AI reports.
+- Audit logs.
+
+Use proper database constraints, indexes and relationships.
+
+Do not store all information in localStorage.
+
+Use the database as the source of truth.
+
+### Authentication and security
+
+Only administrators can create accounts and issue initial login credentials.
+
+Learners, teachers and parents must not have public self-registration.
+
+Implement:
+- Secure login.
+- Password hashing through the authentication provider.
+- Password reset.
+- Temporary passwords.
+- Forced password change on first login.
+- Role-based permissions.
+- Session management.
+- Protected routes.
+- Database-level access policies.
+
+Never expose the Gemini API key or privileged database credentials in frontend code.
+
+Do not allow users to access information simply by changing a URL or user ID.
+
+Apply strict access controls to all learner records, files, messages, reports and fee information.
+
+Use secure file storage and validate uploads.
+
+Keep appropriate audit logs of administrative actions.
+
+---
+
+# 16. MOBILE RESPONSIVENESS
+
+The platform must work beautifully on:
+- Desktop.
+- Laptop.
+- Tablet.
+- Mobile phones.
+
+Mobile design is extremely important.
+
+Do not simply shrink the desktop interface.
+
+Create a mobile-first experience.
+
+### Desktop
+
+Use a beautiful left sidebar with:
+- Brand logo.
+- Navigation links.
+- Subject shortcuts.
+- Notifications.
+- User profile.
+
+### Mobile
+
+Use a compact navigation system.
+
+Include:
+- Collapsible sidebar or slide-out navigation drawer.
+- Clear icons.
+- Bottom navigation where appropriate.
+- Readable cards.
+- Comfortable button sizes.
+- Properly spaced forms.
+- Responsive charts.
+- Mobile-friendly assessment interface.
+
+Never cram too much information onto a small screen.
+
+---
+
+# 17. EXTRA FEATURES THAT WOULD MAKE THIS PLATFORM BETTER
+
+Add the following useful educational features:
+
+### Digital achievements
+
+Award badges for:
+- Completing lessons.
+- Improving marks.
+- Consistent participation.
+- Completing revision activities.
+- Achieving subject milestones.
+
+### Learning streaks
+
+Show learners their learning consistency without shaming those who miss a day.
+
+### Personal study planner
+
+Allow learners to plan revision activities and organise their academic workload.
+
+### Revision mode
+
+Create a dedicated space for practice questions, revision notes and examination preparation.
+
+### Past papers library
+
+Allow teachers and administrators to upload past examination papers organised by subject, grade and year.
+
+### Teacher feedback system
+
+Allow teachers to leave written feedback on assignments and assessments.
+
+### Attendance management
+
+Allow teachers to record attendance and view attendance trends.
+
+### Downloadable reports
+
+Allow authorised teachers and administrators to export learner performance reports as PDF or Excel files.
+
+### Help and support
+
+Include a help centre for users who need assistance navigating the platform.
+
+---
+
+# 18. FINAL DEVELOPMENT REQUIREMENTS
+
+Build the actual application, not just a visual prototype.
+
+The platform must include:
+
+- Functional authentication.
+- Four separate user roles.
+- Database integration.
+- Working dashboards.
+- Subject management.
+- Lesson uploads.
+- Quiz and test creation.
+- Assessment submissions.
+- Marking and feedback.
+- Gemini AI integration.
+- AI performance analytics.
+- AI assessment generation.
+- Calendar management.
+- Notifications.
+- Parent progress monitoring.
+- Teacher group management.
+- Chat and moderation.
+- Fee reminders.
+- Leaderboards.
+- Responsive navigation.
+- File storage.
+- Proper access control.
+
+Use realistic demo data for initial development, but make it clear what is demonstration data and what is real.
+
+Create a development seed system with demo accounts for each role.
+
+Do not hardcode credentials into the production application.
+
+Create clean, reusable components and organise the project properly.
+
+Use loading states, empty states, success messages and error handling.
+
+Every button must have a real action.
+
+Every form must validate its input.
+
+Every dashboard must display information from the database.
+
+Do not create fake AI results or pretend that a feature is connected when it is not.
+
+If an integration is not configured, provide a clear setup instruction rather than silently substituting mock functionality.
+
+Build the system in manageable development stages, but maintain one consistent architecture and visual identity.
+
+# FINAL CREATIVE DIRECTION
+
+I want Ithuteng Extra Lessons to become a platform learners actually enjoy using.
+
+It should feel like a modern educational application, not an old-fashioned school portal.
+
+Think of the usability of Moodle, the friendliness of Duolingo, the organisation of a modern school management system and the intelligence of Google's Gemini AI.
+
+Make the interface visually impressive but simple to understand.
+
+Use beautiful illustrations, friendly cartoon characters, motivational quotes, meaningful animations, clear analytics and excellent typography.
+
+The platform must make learning easier, teaching more organised and parental involvement more meaningful.
+
+**ITHUTENG EXTRA LESSONS**
+
+"Learn Today. Lead Tomorrow."
+
+Now build the complete application with a professional design, real database architecture and functional features.

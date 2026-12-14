@@ -1,0 +1,6 @@
+{
+  "name": "Ithuteng Extra Lessons",
+  "description": "AI-powered Learning Management System for Ithuteng Extra Lessons in Lawley 2, South Africa — supporting Administrators, Teachers, Learners, and Parents.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
