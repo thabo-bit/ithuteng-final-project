@@ -24,6 +24,7 @@ import type {
   UserProfile,
 } from '../types/lms';
 import { authFetch } from '../lib/firebase';
+import { parseApiJson } from '../lib/apiClient';
 import { GRADE_LEVELS, getPhaseForGrade } from '../data/capsCurriculum';
 
 interface AssessmentsViewProps {
@@ -69,27 +70,6 @@ function formatDateTimeDisplay(val?: string): string {
     hour: '2-digit',
     minute: '2-digit',
   });
-}
-
-async function parseJsonResponse<T = Record<string, unknown>>(resp: Response): Promise<T> {
-  const rawText = await resp.text();
-  try {
-    return JSON.parse(rawText) as T;
-  } catch {
-    if (rawText.trim().startsWith('<')) {
-      const titleMatch = rawText.match(/<title[^>]*>([^<]+)<\/title>/i);
-      const htmlTitle = titleMatch ? titleMatch[1].trim() : '';
-      if (resp.redirected || /sign in|login|accounts\.google/i.test(htmlTitle + ' ' + resp.url)) {
-        throw new Error(
-          'Your preview session expired and redirected the AI request to a login page. Please reload the page to refresh your session and try again.'
-        );
-      }
-      throw new Error(
-        `The backend API returned an HTML page instead of JSON (HTTP ${resp.status}${htmlTitle ? `: ${htmlTitle}` : ''}). Make sure the full-stack server is running and refresh the page.`
-      );
-    }
-    throw new Error(rawText.trim() || `Unexpected non-JSON server response (HTTP ${resp.status}).`);
-  }
 }
 
 export function AssessmentsView(props: AssessmentsViewProps) {
@@ -164,6 +144,7 @@ export function AssessmentsView(props: AssessmentsViewProps) {
   const [allowRetry, setAllowRetry] = useState(true);
   const [questions, setQuestions] = useState<AssessmentQuestion[]>([{ ...DEFAULT_QUESTION }]);
   const [savingAssessment, setSavingAssessment] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // AI Draft Generator State
   const [showAiGen, setShowAiGen] = useState(false);
@@ -224,6 +205,7 @@ export function AssessmentsView(props: AssessmentsViewProps) {
     setCloseDate('');
     setDueDate('2026-12-24');
     setAllowRetry(true);
+    setSaveError(null);
     setQuestions([{ ...DEFAULT_QUESTION, options: ['', '', '', ''] }]);
   };
 
@@ -418,12 +400,12 @@ export function AssessmentsView(props: AssessmentsViewProps) {
           questionTypes: ['multiple_choice', 'true_false', 'short_answer', 'fill_blank'],
         }),
       });
-      const data = await parseJsonResponse<{
+      const data = await parseApiJson<{
         error?: string;
         title?: string;
         instructions?: string;
         questions?: AssessmentQuestion[];
-      }>(resp);
+      }>(resp, 'Failed to generate AI assessment.');
       if (!resp.ok) {
         throw new Error(data.error || 'Failed to generate AI assessment.');
       }
@@ -1022,6 +1004,7 @@ export function AssessmentsView(props: AssessmentsViewProps) {
             e.preventDefault();
             if (!title.trim() || savingAssessment) return;
             setSavingAssessment(true);
+            setSaveError(null);
             try {
               const sanitizedQuestions = questions.map((q, idx) => ({
                 ...q,
@@ -1035,7 +1018,10 @@ export function AssessmentsView(props: AssessmentsViewProps) {
                 marks: Number(q.marks) || 5,
               }));
               const totalMarks = sanitizedQuestions.reduce((acc, q) => acc + q.marks, 0);
-              const payload = {
+              const existingEditing = editingAssessmentId
+                ? assessments.find((a) => a.id === editingAssessmentId)
+                : null;
+              const basePayload = {
                 title: title.trim(),
                 type: asmtType,
                 subjectId,
@@ -1050,21 +1036,27 @@ export function AssessmentsView(props: AssessmentsViewProps) {
                 closeDate: closeDate || undefined,
                 dueDate,
                 status: editingAssessmentId ? editingStatus : ('published' as const),
-                aiGenerated: false,
                 allowRetry,
-                randomizeQuestions: false,
+                randomizeQuestions: existingEditing?.randomizeQuestions ?? false,
                 questions: sanitizedQuestions,
-                teacherUid: profile.uid,
-                teacherName: profile.fullName,
-                groupIds: [],
+                groupIds: existingEditing?.groupIds ?? [],
               };
               if (editingAssessmentId) {
-                await onUpdateAssessment(editingAssessmentId, payload);
+                await onUpdateAssessment(editingAssessmentId, basePayload);
               } else {
-                await onCreateAssessment(payload);
+                await onCreateAssessment({
+                  ...basePayload,
+                  aiGenerated: false,
+                  teacherUid: profile.uid,
+                  teacherName: profile.fullName,
+                });
               }
               resetCreatorForm();
               setShowCreator(false);
+            } catch (err) {
+              setSaveError(
+                err instanceof Error ? err.message : 'Unable to save assessment. Please try again.'
+              );
             } finally {
               setSavingAssessment(false);
             }
@@ -1086,6 +1078,12 @@ export function AssessmentsView(props: AssessmentsViewProps) {
               </span>
             )}
           </div>
+
+          {saveError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-xs">
+              {saveError}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>

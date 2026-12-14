@@ -22,6 +22,21 @@ export function getApiBaseUrl(): string {
   return API_BASE_URL;
 }
 
+export function isApiBaseConfigured(): boolean {
+  if (API_BASE_URL) return true;
+  if (typeof window === 'undefined') return true;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.run.app')
+  );
+}
+
+export function getApiMisconfigurationMessage(): string {
+  return 'Backend API URL (VITE_API_BASE_URL) is not configured for this deployed frontend. Set VITE_API_BASE_URL to your Render backend URL (for example https://ithuteng-lms-api.onrender.com) in Vercel Environment Variables and redeploy.';
+}
+
 export function resolveApiUrl(pathOrUrl: string): string {
   if (!pathOrUrl) return API_BASE_URL || '/';
   if (/^https?:\/\//i.test(pathOrUrl)) {
@@ -41,10 +56,18 @@ export function resolveMediaAssetUrl(url?: string | null): string {
 }
 
 export async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T> {
+  if (res.status === 405 && !isApiBaseConfigured()) {
+    throw new Error(getApiMisconfigurationMessage());
+  }
   const rawText = await res.text();
   try {
     return JSON.parse(rawText) as T;
   } catch {
+    if (res.status === 405) {
+      throw new Error(
+        `${fallbackError} (HTTP 405 Method Not Allowed — ensure VITE_API_BASE_URL points to your Render Express backend URL and redeploy).`
+      );
+    }
     if (rawText.trim().startsWith('<')) {
       throw new Error(
         `${fallbackError} (HTTP ${res.status}: backend returned HTML instead of JSON. Check VITE_API_BASE_URL).`

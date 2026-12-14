@@ -106,7 +106,14 @@ function lessonHasPdf(lesson: Lesson): boolean {
 }
 
 function lessonHasVideo(lesson: Lesson): boolean {
-  return lesson.materialType === 'video' || Boolean(lesson.videoUrl && lesson.videoUrl.trim());
+  if (lesson.materialType === 'video' || Boolean(lesson.videoUrl && lesson.videoUrl.trim())) {
+    return true;
+  }
+  if (lesson.fileUrl && lesson.fileUrl.trim()) {
+    const embed = formatVideoEmbed(lesson.fileUrl);
+    return embed.platform === 'youtube' || embed.platform === 'facebook';
+  }
+  return false;
 }
 
 export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
@@ -686,8 +693,17 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
             if (!lesTitle.trim()) return;
             setSavingLesson(true);
             try {
-              const effectiveVideoUrl = isPdfSelectedOrAttached ? '' : lesVideoUrl.trim();
-              const videoInfo = formatVideoEmbed(effectiveVideoUrl);
+              const rawFileUrl = lesFileUrl.trim();
+              const fileAsVideo = rawFileUrl ? formatVideoEmbed(rawFileUrl) : null;
+              const isVideoLinkInFileField = Boolean(
+                fileAsVideo &&
+                  (fileAsVideo.platform === 'youtube' || fileAsVideo.platform === 'facebook')
+              );
+              const normalizedFileUrl = isVideoLinkInFileField ? '' : rawFileUrl;
+              const normalizedVideoUrl =
+                (isPdfSelectedOrAttached && !isVideoLinkInFileField ? '' : lesVideoUrl.trim()) ||
+                (isVideoLinkInFileField ? rawFileUrl : '');
+              const videoInfo = formatVideoEmbed(normalizedVideoUrl);
               const payload = {
                 subjectId: targetSubjectId,
                 grade: lesGrade,
@@ -697,11 +713,11 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
                 title: lesTitle.trim(),
                 description: lesDesc.trim(),
                 content: lesContent.trim(),
-                materialType: lesType,
-                fileName: lesFileName.trim(),
-                fileUrl: lesFileUrl.trim(),
-                videoUrl: effectiveVideoUrl,
-                videoPlatform: effectiveVideoUrl ? videoInfo.platform : 'none',
+                materialType: isVideoLinkInFileField && lesType === 'pdf' ? 'video' : lesType,
+                fileName: isVideoLinkInFileField ? '' : lesFileName.trim(),
+                fileUrl: normalizedFileUrl,
+                videoUrl: normalizedVideoUrl,
+                videoPlatform: normalizedVideoUrl ? videoInfo.platform : 'none',
                 priority: lesPriority,
                 orderIndex: editingLesson ? editingLesson.orderIndex : lessons.length + 1,
                 isPublished: editingLesson ? editingLesson.isPublished : true,
@@ -1694,6 +1710,10 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
             </div>
             {activeLesson.fileUrl && (() => {
               const resolvedActiveFileUrl = resolveMediaAssetUrl(activeLesson.fileUrl);
+              const fileAsVideo = formatVideoEmbed(resolvedActiveFileUrl);
+              if (fileAsVideo.platform === 'youtube' || fileAsVideo.platform === 'facebook') {
+                return null;
+              }
               const isImageFile =
                 activeLesson.materialType === 'image' ||
                 /\.(png|jpg|jpeg|webp|gif)(\?|$)/i.test(
@@ -1745,44 +1765,47 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
                 </div>
               );
             })()}
-            {activeLesson.videoUrl && (
-              <div className="aspect-video rounded-xl overflow-hidden bg-slate-900">
-                {(() => {
-                  const modalEmbed = formatVideoEmbed(activeLesson.videoUrl);
-                  if (modalEmbed.directVideoUrl) {
-                    return (
-                      <video
-                        src={modalEmbed.directVideoUrl}
-                        controls
-                        playsInline
-                        preload="metadata"
-                        className="w-full h-full object-contain bg-black"
-                      />
-                    );
-                  }
-                  if (modalEmbed.embedUrl) {
-                    return (
-                      <iframe
-                        src={modalEmbed.embedUrl}
-                        title={activeLesson.title}
-                        className="w-full h-full border-0"
-                        allowFullScreen
-                      />
-                    );
-                  }
-                  return (
+            {(() => {
+              const resolvedVideoUrl = resolveMediaAssetUrl(activeLesson.videoUrl);
+              const modalVideoCandidate =
+                resolvedVideoUrl ||
+                (() => {
+                  const f = resolveMediaAssetUrl(activeLesson.fileUrl);
+                  const e = formatVideoEmbed(f);
+                  return e.platform === 'youtube' || e.platform === 'facebook' ? f : '';
+                })();
+              if (!modalVideoCandidate) return null;
+              const modalEmbed = formatVideoEmbed(modalVideoCandidate);
+              return (
+                <div className="aspect-video rounded-xl overflow-hidden bg-slate-900">
+                  {modalEmbed.directVideoUrl ? (
+                    <video
+                      src={modalEmbed.directVideoUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="w-full h-full object-contain bg-black"
+                    />
+                  ) : modalEmbed.embedUrl ? (
+                    <iframe
+                      src={modalEmbed.embedUrl}
+                      title={activeLesson.title}
+                      className="w-full h-full border-0"
+                      allowFullScreen
+                    />
+                  ) : (
                     <a
-                      href={activeLesson.videoUrl}
+                      href={modalVideoCandidate}
                       target="_blank"
                       rel="noreferrer"
                       className="flex h-full items-center justify-center text-white text-sm underline"
                     >
                       Open Video Resource
                     </a>
-                  );
-                })()}
-              </div>
-            )}
+                  )}
+                </div>
+              );
+            })()}
             <div className="flex items-center justify-between pt-3 border-t border-slate-100">
               <span className="text-xs text-slate-500">
                 Teacher: {activeLesson.teacherName || 'Ithuteng Educator'}

@@ -11,28 +11,8 @@ import type {
   UserProfile,
 } from '../types/lms';
 import { authFetch } from '../lib/firebase';
+import { parseApiJson } from '../lib/apiClient';
 import { getPhaseForGrade } from '../data/capsCurriculum';
-
-async function parseJsonSafe<T = Record<string, unknown>>(resp: Response): Promise<T> {
-  const rawText = await resp.text();
-  try {
-    return JSON.parse(rawText) as T;
-  } catch {
-    if (rawText.trim().startsWith('<')) {
-      const titleMatch = rawText.match(/<title[^>]*>([^<]+)<\/title>/i);
-      const htmlTitle = titleMatch ? titleMatch[1].trim() : '';
-      if (resp.redirected || /sign in|login|accounts\.google/i.test(htmlTitle + ' ' + resp.url)) {
-        throw new Error(
-          'Your preview session expired and redirected the AI request to a login page. Please reload the page to refresh your session and try again.'
-        );
-      }
-      throw new Error(
-        `The backend API returned an HTML page instead of JSON (HTTP ${resp.status}${htmlTitle ? `: ${htmlTitle}` : ''}). Make sure the full-stack server is running and refresh the page.`
-      );
-    }
-    throw new Error(rawText.trim() || `Unexpected non-JSON server response (HTTP ${resp.status}).`);
-  }
-}
 
 interface GeminiAiHubProps {
   profile: UserProfile;
@@ -160,12 +140,12 @@ export function GeminiAiHub(props: GeminiAiHubProps) {
           },
         }),
       });
-      const data = await parseJsonSafe<{
+      const data = await parseApiJson<{
         error?: string;
         statusLabel?: AiReport['statusLabel'];
         teacherSummary?: string;
         recommendations?: string[];
-      }>(resp);
+      }>(resp, 'AI analysis failed.');
       if (!resp.ok) throw new Error(data.error || 'AI analysis failed.');
 
       const validLabels: AiReport['statusLabel'][] = [
@@ -230,12 +210,12 @@ export function GeminiAiHub(props: GeminiAiHubProps) {
           cohortSummary,
         }),
       });
-      const data = await parseJsonSafe<{
+      const data = await parseApiJson<{
         error?: string;
         headline: string;
         insights: Array<{ title: string; detail: string; category: string }>;
         suggestedActions: string[];
-      }>(resp);
+      }>(resp, 'Cohort insights failed.');
       if (!resp.ok) throw new Error(data.error || 'Cohort insights failed.');
       setCohortResult(data);
     } catch (err) {
@@ -284,7 +264,7 @@ export function GeminiAiHub(props: GeminiAiHubProps) {
           mode: tutorMode,
         }),
       });
-      const data = await parseJsonSafe<{ error?: string; reply?: string }>(resp);
+      const data = await parseApiJson<{ error?: string; reply?: string }>(resp, 'Tutor request failed.');
       if (!resp.ok) throw new Error(data.error || 'Tutor request failed.');
       setTutorHistory((prev) => [...prev, { role: 'assistant', text: data.reply || '' }]);
     } catch (err) {

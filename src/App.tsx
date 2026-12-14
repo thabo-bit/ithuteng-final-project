@@ -2576,14 +2576,21 @@ function LMSWorkspace() {
             }}
             onUpdateAssessment={async (id, updates) => {
               const existingAsmt = assessments.find((a) => a.id === id);
+              const {
+                id: _ignoreId,
+                teacherUid: _ignoreTeacherUid,
+                teacherName: _ignoreTeacherName,
+                createdAt: _ignoreCreatedAt,
+                ...mutableUpdates
+              } = updates;
               await upsertDocument(
                 'assessments',
                 id,
-                stripUndefined(updates as unknown as Record<string, unknown>),
+                stripUndefined(mutableUpdates as unknown as Record<string, unknown>),
                 false
               );
               setAssessments((prev) =>
-                prev.map((a) => (a.id === id ? { ...a, ...updates } : a))
+                prev.map((a) => (a.id === id ? { ...a, ...mutableUpdates } : a))
               );
               await logAudit('Updated Assessment', updates.title || id, updates.status || 'edited');
               if (updates.status === 'published' && existingAsmt?.status !== 'published') {

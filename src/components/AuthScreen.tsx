@@ -21,6 +21,7 @@ import {
   isBootstrapAdminEmail,
   isFirebaseConfigValid,
 } from '../lib/firebase';
+import { getApiMisconfigurationMessage, isApiBaseConfigured } from '../lib/apiClient';
 import { IthutengCrestLogo, MOTIVATIONAL_QUOTES } from './Illustrations';
 import { PWAInstallButton } from './PWAInstallControls';
 
@@ -212,6 +213,13 @@ export function AuthScreen({
               <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs flex items-start gap-2.5">
                 <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
                 <span>{firebaseConfigError}</span>
+              </div>
+            )}
+
+            {!isApiBaseConfigured() && (
+              <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs flex items-start gap-2.5">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                <span>{getApiMisconfigurationMessage()}</span>
               </div>
             )}
 

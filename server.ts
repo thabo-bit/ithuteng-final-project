@@ -2182,6 +2182,10 @@ Return JSON with:
     const distPath = path.join(__dirname, 'dist');
     const indexHtmlPath = path.join(distPath, 'index.html');
     if (fs.existsSync(indexHtmlPath)) {
+      app.use((_req, res, next) => {
+        res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+        next();
+      });
       app.use(express.static(distPath));
       app.get('*', (_req, res) => {
         res.sendFile(indexHtmlPath);

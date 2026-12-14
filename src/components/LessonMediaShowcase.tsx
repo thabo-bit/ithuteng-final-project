@@ -4,7 +4,41 @@ import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { Lesson, Subject } from '../types/lms';
 import { formatVideoEmbed } from '../services/firestoreService';
-import { resolveMediaAssetUrl } from '../lib/apiClient';
+import { getApiBaseUrl, resolveMediaAssetUrl } from '../lib/apiClient';
+
+function canSafelyFetchPdfCover(url: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'https://localhost');
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host === 'youtu.be' ||
+      host === 'facebook.com' ||
+      host.endsWith('.facebook.com') ||
+      host === 'fb.watch'
+    ) {
+      return false;
+    }
+    if (typeof window !== 'undefined' && parsed.origin === window.location.origin) {
+      return true;
+    }
+    const apiBase = getApiBaseUrl();
+    if (apiBase && parsed.origin === new URL(apiBase).origin) {
+      return true;
+    }
+    if (
+      (host.endsWith('.supabase.co') || host.endsWith('.supabase.in')) &&
+      parsed.pathname.includes('/storage/v1/object/')
+    ) {
+      return true;
+    }
+    return parsed.pathname.toLowerCase().endsWith('.pdf');
+  } catch {
+    return false;
+  }
+}
 
 if (typeof window !== 'undefined' && GlobalWorkerOptions.workerSrc !== pdfWorkerUrl) {
   GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -53,17 +87,31 @@ export function LessonMediaShowcase({
   const [isVisible, setIsVisible] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const resolvedFileUrl = resolveMediaAssetUrl(lesson.fileUrl);
+  const fileUrlVideoEmbed =
+    !lesson.videoUrl && resolvedFileUrl ? formatVideoEmbed(resolvedFileUrl) : null;
+  const treatsFileUrlAsVideo = Boolean(
+    fileUrlVideoEmbed &&
+      (fileUrlVideoEmbed.platform === 'youtube' ||
+        fileUrlVideoEmbed.platform === 'facebook' ||
+        fileUrlVideoEmbed.directVideoUrl)
+  );
+  const effectiveHasVideo = hasVideo || treatsFileUrlAsVideo;
+
   const [pdfThumbUrl, setPdfThumbUrl] = useState<string | null>(() =>
     resolvedFileUrl ? pdfThumbnailCache.get(resolvedFileUrl) ?? null : null
   );
 
   const isImageFile =
-    !hasVideo &&
+    !effectiveHasVideo &&
     Boolean(resolvedFileUrl) &&
     (lesson.materialType === 'image' ||
       /\.(png|jpg|jpeg|webp|gif)(\?|$)/i.test(`${resolvedFileUrl || ''} ${lesson.fileName || ''}`));
 
-  const shouldRenderPdfCover = !hasVideo && !isImageFile && hasPdf && Boolean(resolvedFileUrl);
+  const shouldRenderPdfCover =
+    !effectiveHasVideo &&
+    !isImageFile &&
+    hasPdf &&
+    canSafelyFetchPdfCover(resolvedFileUrl);
 
   useEffect(() => {
     setImgFailed(false);
@@ -160,8 +208,9 @@ export function LessonMediaShowcase({
   }, [shouldRenderPdfCover, isVisible, resolvedFileUrl]);
 
   // 1. Direct Video Lesson Showcase (playable directly in card)
-  if (hasVideo) {
-    const embed = formatVideoEmbed(lesson.videoUrl ?? '');
+  if (effectiveHasVideo) {
+    const rawVideoCandidate = resolveMediaAssetUrl(lesson.videoUrl) || resolvedFileUrl;
+    const embed = formatVideoEmbed(rawVideoCandidate);
     return (
       <div className="aspect-[4/3] sm:aspect-[16/10] w-full bg-slate-950 border-b border-slate-100 overflow-hidden relative">
         {embed.directVideoUrl ? (
@@ -187,9 +236,9 @@ export function LessonMediaShowcase({
             <p className="text-xs font-medium text-slate-200 line-clamp-2 max-w-[240px]">
               {lesson.title}
             </p>
-            {lesson.videoUrl && (
+            {rawVideoCandidate && (
               <a
-                href={lesson.videoUrl}
+                href={rawVideoCandidate}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white transition-colors"
