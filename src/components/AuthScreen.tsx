@@ -16,8 +16,10 @@ import {
 } from 'lucide-react';
 import {
   ADMIN_BOOTSTRAP_EMAIL,
+  firebaseConfigError,
   generateStrongPassword,
   isBootstrapAdminEmail,
+  isFirebaseConfigValid,
 } from '../lib/firebase';
 import { IthutengCrestLogo, MOTIVATIONAL_QUOTES } from './Illustrations';
 import { PWAInstallButton } from './PWAInstallControls';
@@ -205,6 +207,13 @@ export function AuthScreen({
                   : 'Sign in with the email and password issued by your Administrator, or with your provisioned Google account.'}
               </p>
             </div>
+
+            {!isFirebaseConfigValid && firebaseConfigError && (
+              <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs flex items-start gap-2.5">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                <span>{firebaseConfigError}</span>
+              </div>
+            )}
 
             {displayedError && (
               <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-xs sm:text-sm flex items-start gap-2.5">

@@ -4,6 +4,7 @@ import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { Lesson, Subject } from '../types/lms';
 import { formatVideoEmbed } from '../services/firestoreService';
+import { resolveMediaAssetUrl } from '../lib/apiClient';
 
 if (typeof window !== 'undefined' && GlobalWorkerOptions.workerSrc !== pdfWorkerUrl) {
   GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -51,34 +52,35 @@ export function LessonMediaShowcase({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [isVisible, setIsVisible] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedFileUrl = resolveMediaAssetUrl(lesson.fileUrl);
   const [pdfThumbUrl, setPdfThumbUrl] = useState<string | null>(() =>
-    lesson.fileUrl ? pdfThumbnailCache.get(lesson.fileUrl) ?? null : null
+    resolvedFileUrl ? pdfThumbnailCache.get(resolvedFileUrl) ?? null : null
   );
 
   const isImageFile =
     !hasVideo &&
-    Boolean(lesson.fileUrl) &&
+    Boolean(resolvedFileUrl) &&
     (lesson.materialType === 'image' ||
-      /\.(png|jpg|jpeg|webp|gif)(\?|$)/i.test(`${lesson.fileUrl || ''} ${lesson.fileName || ''}`));
+      /\.(png|jpg|jpeg|webp|gif)(\?|$)/i.test(`${resolvedFileUrl || ''} ${lesson.fileName || ''}`));
 
-  const shouldRenderPdfCover = !hasVideo && !isImageFile && hasPdf && Boolean(lesson.fileUrl);
+  const shouldRenderPdfCover = !hasVideo && !isImageFile && hasPdf && Boolean(resolvedFileUrl);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [lesson.fileUrl]);
+  }, [resolvedFileUrl]);
 
   useEffect(() => {
-    if (!shouldRenderPdfCover || !lesson.fileUrl) {
+    if (!shouldRenderPdfCover || !resolvedFileUrl) {
       setPdfThumbUrl(null);
       return;
     }
-    const cached = pdfThumbnailCache.get(lesson.fileUrl);
+    const cached = pdfThumbnailCache.get(resolvedFileUrl);
     if (cached) {
       setPdfThumbUrl(cached);
       return;
     }
     setPdfThumbUrl(null);
-  }, [shouldRenderPdfCover, lesson.fileUrl]);
+  }, [shouldRenderPdfCover, resolvedFileUrl]);
 
   useEffect(() => {
     if (!shouldRenderPdfCover) return;
@@ -101,8 +103,8 @@ export function LessonMediaShowcase({
   }, [shouldRenderPdfCover, lesson.id]);
 
   useEffect(() => {
-    if (!shouldRenderPdfCover || !isVisible || !lesson.fileUrl) return;
-    const fileUrl = lesson.fileUrl;
+    if (!shouldRenderPdfCover || !isVisible || !resolvedFileUrl) return;
+    const fileUrl = resolvedFileUrl;
     if (pdfThumbnailCache.has(fileUrl)) {
       setPdfThumbUrl(pdfThumbnailCache.get(fileUrl) ?? null);
       return;
@@ -155,7 +157,7 @@ export function LessonMediaShowcase({
         void loadingTask.destroy();
       }
     };
-  }, [shouldRenderPdfCover, isVisible, lesson.fileUrl]);
+  }, [shouldRenderPdfCover, isVisible, resolvedFileUrl]);
 
   // 1. Direct Video Lesson Showcase (playable directly in card)
   if (hasVideo) {
@@ -203,7 +205,7 @@ export function LessonMediaShowcase({
   }
 
   // 2. Image Resource Showcase
-  if (isImageFile && lesson.fileUrl && !imgFailed) {
+  if (isImageFile && resolvedFileUrl && !imgFailed) {
     return (
       <button
         type="button"
@@ -211,7 +213,7 @@ export function LessonMediaShowcase({
         className="aspect-[4/3] sm:aspect-[16/10] w-full bg-[#EEF2F7] border-b border-slate-100 overflow-hidden block cursor-pointer group focus:outline-none"
       >
         <img
-          src={lesson.fileUrl}
+          src={resolvedFileUrl}
           alt={lesson.fileName || lesson.title}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}

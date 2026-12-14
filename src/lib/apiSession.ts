@@ -1,3 +1,5 @@
+import { apiFetch, parseApiJson } from './apiClient';
+
 export type BackendRole = 'admin' | 'teacher' | 'learner' | 'parent';
 
 export interface BackendSessionInfo {
@@ -16,6 +18,7 @@ export interface BackendAuthStatus {
   jwtAlgorithm: string;
   accessTtlSeconds: number;
   defaultBootstrapEmail: string;
+  databaseBacked?: boolean;
 }
 
 interface AuthTokenResponse {
@@ -74,35 +77,22 @@ export function clearMemoryTokens(): void {
   notifyListeners();
 }
 
-async function readJsonSafe<T>(res: Response, fallbackError: string): Promise<T> {
-  const rawText = await res.text();
-  try {
-    return JSON.parse(rawText) as T;
-  } catch {
-    if (rawText.trim().startsWith('<')) {
-      throw new Error(`${fallbackError} (Server returned HTML HTTP ${res.status}).`);
-    }
-    throw new Error(rawText.trim() || `${fallbackError} (HTTP ${res.status}).`);
-  }
-}
-
 export async function fetchBackendAuthStatus(): Promise<BackendAuthStatus> {
-  const res = await fetch('/api/auth/status');
+  const res = await apiFetch('/api/auth/status');
   if (!res.ok) {
     throw new Error('Unable to reach backend security service.');
   }
-  return readJsonSafe<BackendAuthStatus>(res, 'Unable to reach backend security service');
+  return parseApiJson<BackendAuthStatus>(res, 'Unable to reach backend security service');
 }
 
 export async function exchangeFirebaseTokenForJwt(
   firebaseIdToken: string
 ): Promise<BackendSessionInfo> {
-  const res = await fetch('/api/auth/exchange', {
+  const res = await apiFetch('/api/auth/exchange', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ idToken: firebaseIdToken }),
   });
-  const payload = await readJsonSafe<Partial<AuthTokenResponse> & { error?: string }>(
+  const payload = await parseApiJson<Partial<AuthTokenResponse> & { error?: string }>(
     res,
     'Failed to establish backend session'
   );
@@ -116,12 +106,11 @@ export async function loginWithCustomBackend(
   email: string,
   password: string
 ): Promise<BackendSessionInfo> {
-  const res = await fetch('/api/auth/login', {
+  const res = await apiFetch('/api/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
   });
-  const payload = await readJsonSafe<Partial<AuthTokenResponse> & { error?: string }>(
+  const payload = await parseApiJson<Partial<AuthTokenResponse> & { error?: string }>(
     res,
     'Custom backend authentication failed'
   );
@@ -136,16 +125,15 @@ export async function bootstrapCustomBackendAdmin(
   fullName: string,
   password: string
 ): Promise<BackendSessionInfo> {
-  const res = await fetch('/api/auth/bootstrap-admin', {
+  const res = await apiFetch('/api/auth/bootstrap-admin', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       email: email.trim().toLowerCase(),
       fullName: fullName.trim(),
       password,
     }),
   });
-  const payload = await readJsonSafe<Partial<AuthTokenResponse> & { error?: string }>(
+  const payload = await parseApiJson<Partial<AuthTokenResponse> & { error?: string }>(
     res,
     'Unable to claim administrator access'
   );
@@ -161,9 +149,8 @@ export async function refreshBackendJwt(): Promise<string | null> {
 
   refreshInFlight = (async () => {
     try {
-      const res = await fetch('/api/auth/refresh', {
+      const res = await apiFetch('/api/auth/refresh', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refreshToken: memoryRefreshToken }),
       });
       if (!res.ok) {
@@ -189,10 +176,9 @@ export async function revokeBackendJwt(): Promise<void> {
   clearMemoryTokens();
   if (!token && !refresh) return;
   try {
-    await fetch('/api/auth/logout', {
+    await apiFetch('/api/auth/logout', {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({ refreshToken: refresh }),

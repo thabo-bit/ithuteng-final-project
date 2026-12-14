@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { getSupabaseAdminClient } from './supabaseAdmin.ts';
 
 export type PortalRole = 'admin' | 'teacher' | 'learner' | 'parent';
 
@@ -38,19 +39,75 @@ export interface CustomPortalAccount {
   updatedAt: string;
 }
 
+interface PortalAccountRow {
+  uid: string;
+  email: string;
+  full_name: string;
+  role: PortalRole;
+  grade: string | null;
+  subject_ids: string[] | null;
+  teaching_assignments: TeachingAssignmentInput[] | null;
+  status: 'active' | 'inactive' | 'restricted';
+  password_hash: string;
+  created_at: string;
+  updated_at: string;
+}
+
 const JWT_ISSUER = 'ithuteng-lms';
 const JWT_AUDIENCE = 'ithuteng-api';
 const ACCESS_TTL_SECONDS = 15 * 60; // 15 minutes
 const REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 
-const EPHEMERAL_JWT_SECRET = crypto.randomBytes(32).toString('hex');
+const INSECURE_SECRET_EXAMPLES = new Set([
+  'changeme',
+  'change-me',
+  'secret',
+  'your-secret',
+  'your_jwt_secret',
+  'my_jwt_secret',
+  'default',
+]);
+
+let devEphemeralJwtSecret: string | null = null;
+let loggedDevJwtWarning = false;
+
+export function isProductionRuntime(): boolean {
+  return (process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+}
+
+export function validateJwtStartupConfig(): void {
+  const envSecret = (process.env.JWT_SECRET || '').trim();
+  if (isProductionRuntime()) {
+    if (!envSecret || envSecret.length < 32 || INSECURE_SECRET_EXAMPLES.has(envSecret.toLowerCase())) {
+      throw new Error(
+        'FATAL: JWT_SECRET environment variable must be set to a strong random string (at least 32 characters) in production.'
+      );
+    }
+  } else if (!envSecret && !loggedDevJwtWarning) {
+    loggedDevJwtWarning = true;
+    console.warn(
+      '[Auth] JWT_SECRET is not set; using a temporary development-only signing secret. Set JWT_SECRET (32+ chars) before deploying.'
+    );
+  }
+}
 
 function getJwtSigningSecret(): string {
   const envSecret = (process.env.JWT_SECRET || '').trim();
+  if (envSecret.length >= 32 && !INSECURE_SECRET_EXAMPLES.has(envSecret.toLowerCase())) {
+    return envSecret;
+  }
+  if (isProductionRuntime()) {
+    throw new Error(
+      'JWT_SECRET is missing or shorter than 32 characters in production. Refusing to sign or verify tokens.'
+    );
+  }
   if (envSecret.length >= 16) {
     return envSecret;
   }
-  return EPHEMERAL_JWT_SECRET;
+  if (!devEphemeralJwtSecret) {
+    devEphemeralJwtSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return devEphemeralJwtSecret;
 }
 
 export const BOOTSTRAP_ADMIN_EMAILS = [
@@ -63,29 +120,97 @@ export function isBootstrapAdminEmail(email?: string | null): boolean {
   return BOOTSTRAP_ADMIN_EMAILS.includes(email.trim().toLowerCase());
 }
 
-// Track revoked JWT IDs (jti -> exp epoch seconds)
-const revokedJtis = new Map<string, number>();
+// Local-only fallback caches (used only when Supabase is not configured in local dev,
+// plus fast in-process revocation cache backed by Supabase revoked_jwts table).
+const localRevokedJtis = new Map<string, number>();
+const devOnlyUsersByEmail = new Map<string, CustomPortalAccount>();
+let devOnlyClaimedAdminEmail: string | null = null;
+let bootstrapLock = false;
+let lastRevocationPruneMs = 0;
 
-function pruneRevokedJtis(): void {
+function pruneLocalRevokedJtis(): void {
   const now = Math.floor(Date.now() / 1000);
-  for (const [jti, exp] of revokedJtis.entries()) {
+  for (const [jti, exp] of localRevokedJtis.entries()) {
     if (exp <= now) {
-      revokedJtis.delete(jti);
+      localRevokedJtis.delete(jti);
     }
   }
 }
 
-export function revokeJwtId(jti: string | undefined, exp?: number): void {
+export async function revokeJwtId(
+  jti: string | undefined,
+  exp?: number,
+  tokenType: 'access' | 'refresh' = 'refresh',
+  subjectUid?: string
+): Promise<void> {
   if (!jti) return;
-  pruneRevokedJtis();
-  const fallbackExp = Math.floor(Date.now() / 1000) + REFRESH_TTL_SECONDS;
-  revokedJtis.set(jti, exp && exp > 0 ? exp : fallbackExp);
+  pruneLocalRevokedJtis();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiresEpoch = exp && exp > nowSec ? exp : nowSec + REFRESH_TTL_SECONDS;
+  localRevokedJtis.set(jti, expiresEpoch);
+
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) return;
+
+  try {
+    const expiresIso = new Date(expiresEpoch * 1000).toISOString();
+    await supabase.from('revoked_jwts').upsert(
+      {
+        jti,
+        token_type: tokenType,
+        subject_uid: subjectUid ?? null,
+        expires_at: expiresIso,
+      },
+      { onConflict: 'jti' }
+    );
+
+    if (Date.now() - lastRevocationPruneMs > 15 * 60 * 1000) {
+      lastRevocationPruneMs = Date.now();
+      void supabase
+        .from('revoked_jwts')
+        .delete()
+        .lt('expires_at', new Date().toISOString())
+        .then(() => undefined, () => undefined);
+    }
+  } catch (err) {
+    console.error('[Auth] Failed to persist revoked JWT record:', err instanceof Error ? err.message : err);
+  }
 }
 
-export function isJwtRevoked(jti: string | undefined): boolean {
+export async function isJwtRevoked(jti: string | undefined): Promise<boolean> {
   if (!jti) return false;
-  pruneRevokedJtis();
-  return revokedJtis.has(jti);
+  pruneLocalRevokedJtis();
+  if (localRevokedJtis.has(jti)) {
+    return true;
+  }
+
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    return false;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('revoked_jwts')
+      .select('jti, expires_at')
+      .eq('jti', jti)
+      .maybeSingle();
+
+    if (error) {
+      console.error('[Auth] Failed to check revoked JWT store:', error.message);
+      return false;
+    }
+    if (!data) return false;
+
+    const expSec = Math.floor(Date.parse(data.expires_at) / 1000);
+    if (Number.isFinite(expSec) && expSec > Math.floor(Date.now() / 1000)) {
+      localRevokedJtis.set(jti, expSec);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 // Scrypt password hashing (per-user 16-byte random salt + constant-time verification)
@@ -199,10 +324,10 @@ export function issueJwtPair(identity: {
   };
 }
 
-export function verifyNodeJwt(
+export async function verifyNodeJwt(
   token: string,
   expectedType: 'access' | 'refresh' = 'access'
-): JwtClaims | null {
+): Promise<JwtClaims | null> {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [headerB64, payloadB64, sigB64] = parts;
@@ -233,9 +358,12 @@ export function verifyNodeJwt(
       claims.exp <= now ||
       !claims.uid ||
       !claims.email ||
-      !claims.jti ||
-      isJwtRevoked(claims.jti)
+      !claims.jti
     ) {
+      return null;
+    }
+
+    if (await isJwtRevoked(claims.jti)) {
       return null;
     }
 
@@ -245,24 +373,83 @@ export function verifyNodeJwt(
   }
 }
 
-// Custom institutional authentication store (zero hardcoded credentials)
-const customUsersByEmail = new Map<string, CustomPortalAccount>();
-let claimedAdminEmail: string | null = null;
-let bootstrapLock = false;
+function mapRowToAccount(row: PortalAccountRow): CustomPortalAccount {
+  return {
+    uid: row.uid,
+    email: row.email.trim().toLowerCase(),
+    fullName: row.full_name,
+    role: row.role,
+    grade: row.grade ?? undefined,
+    subjectIds: Array.isArray(row.subject_ids) ? row.subject_ids : undefined,
+    teachingAssignments: Array.isArray(row.teaching_assignments)
+      ? row.teaching_assignments
+      : undefined,
+    status: row.status,
+    passwordHash: row.password_hash || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
 
 export function hasEnvAdminPasscode(): boolean {
   return Boolean((process.env.ADMIN_ACCESS_PASSCODE || '').trim());
 }
 
-export function isFirstRunAdminClaimAvailable(): boolean {
-  return !hasEnvAdminPasscode() && claimedAdminEmail === null && !bootstrapLock;
+export async function isFirstRunAdminClaimAvailable(): Promise<boolean> {
+  if (hasEnvAdminPasscode() || bootstrapLock) {
+    return false;
+  }
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    if (isProductionRuntime()) return false;
+    return devOnlyClaimedAdminEmail === null;
+  }
+
+  try {
+    const { count, error } = await supabase
+      .from('portal_accounts')
+      .select('uid', { head: true, count: 'exact' })
+      .eq('role', 'admin');
+    if (error) {
+      console.error('[Auth] Failed checking admin bootstrap state:', error.message);
+      return false;
+    }
+    return (count ?? 0) === 0;
+  } catch {
+    return false;
+  }
 }
 
-export function getCustomAccountByEmail(email: string): CustomPortalAccount | undefined {
-  return customUsersByEmail.get(email.trim().toLowerCase());
+export async function getCustomAccountByEmail(
+  email: string
+): Promise<CustomPortalAccount | undefined> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return undefined;
+
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    if (isProductionRuntime()) {
+      throw new Error('Supabase PostgreSQL is not configured on the production backend.');
+    }
+    return devOnlyUsersByEmail.get(cleanEmail);
+  }
+
+  const { data, error } = await supabase
+    .from('portal_accounts')
+    .select(
+      'uid, email, full_name, role, grade, subject_ids, teaching_assignments, status, password_hash, created_at, updated_at'
+    )
+    .eq('email', cleanEmail)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Database lookup failed: ${error.message}`);
+  }
+
+  return data ? mapRowToAccount(data as PortalAccountRow) : undefined;
 }
 
-export function upsertCustomPortalAccount(params: {
+export async function upsertCustomPortalAccount(params: {
   uid?: string;
   email: string;
   fullName: string;
@@ -272,44 +459,84 @@ export function upsertCustomPortalAccount(params: {
   teachingAssignments?: TeachingAssignmentInput[];
   status?: 'active' | 'inactive' | 'restricted';
   password?: string;
-}): CustomPortalAccount {
+}): Promise<CustomPortalAccount> {
   const cleanEmail = params.email.trim().toLowerCase();
-  const existing = customUsersByEmail.get(cleanEmail);
-  const now = new Date().toISOString();
-  const passwordHash = params.password
+  if (!cleanEmail) {
+    throw new Error('Account email is required.');
+  }
+
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    if (isProductionRuntime()) {
+      throw new Error('Supabase PostgreSQL is required to persist portal accounts in production.');
+    }
+    const existing = devOnlyUsersByEmail.get(cleanEmail);
+    const now = new Date().toISOString();
+    const account: CustomPortalAccount = {
+      uid: params.uid || existing?.uid || `custom_${crypto.randomBytes(8).toString('hex')}`,
+      email: cleanEmail,
+      fullName: params.fullName.trim() || existing?.fullName || cleanEmail.split('@')[0],
+      role: params.role,
+      grade: params.grade ?? existing?.grade,
+      subjectIds: params.subjectIds ?? existing?.subjectIds,
+      teachingAssignments: params.teachingAssignments ?? existing?.teachingAssignments,
+      status: params.status ?? existing?.status ?? 'active',
+      passwordHash: params.password
+        ? hashPasswordScrypt(params.password)
+        : existing?.passwordHash || '',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    devOnlyUsersByEmail.set(cleanEmail, account);
+    return account;
+  }
+
+  const existing = await getCustomAccountByEmail(cleanEmail);
+  const resolvedUid = params.uid?.trim() || existing?.uid || `custom_${crypto.randomBytes(8).toString('hex')}`;
+  const resolvedPasswordHash = params.password
     ? hashPasswordScrypt(params.password)
     : existing?.passwordHash || '';
 
-  const account: CustomPortalAccount = {
-    uid: params.uid || existing?.uid || `custom_${crypto.randomBytes(8).toString('hex')}`,
+  const rowPayload = {
+    uid: resolvedUid,
     email: cleanEmail,
-    fullName: params.fullName.trim() || existing?.fullName || cleanEmail.split('@')[0],
+    full_name: params.fullName.trim() || existing?.fullName || cleanEmail.split('@')[0],
     role: params.role,
-    grade: params.grade ?? existing?.grade,
-    subjectIds: params.subjectIds ?? existing?.subjectIds,
-    teachingAssignments: params.teachingAssignments ?? existing?.teachingAssignments,
+    grade: params.grade !== undefined ? params.grade : existing?.grade ?? null,
+    subject_ids: params.subjectIds ?? existing?.subjectIds ?? [],
+    teaching_assignments: params.teachingAssignments ?? existing?.teachingAssignments ?? [],
     status: params.status ?? existing?.status ?? 'active',
-    passwordHash,
-    createdAt: existing?.createdAt || now,
-    updatedAt: now,
+    password_hash: resolvedPasswordHash,
   };
 
-  customUsersByEmail.set(cleanEmail, account);
-  return account;
+  const { data, error } = await supabase
+    .from('portal_accounts')
+    .upsert(rowPayload, { onConflict: 'email' })
+    .select(
+      'uid, email, full_name, role, grade, subject_ids, teaching_assignments, status, password_hash, created_at, updated_at'
+    )
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'Failed to persist portal account.');
+  }
+
+  return mapRowToAccount(data as PortalAccountRow);
 }
 
-export function claimFirstRunAdmin(params: {
+export async function claimFirstRunAdmin(params: {
   email: string;
   fullName?: string;
   password: string;
-}): CustomPortalAccount {
-  if (!isFirstRunAdminClaimAvailable()) {
+}): Promise<CustomPortalAccount> {
+  const available = await isFirstRunAdminClaimAvailable();
+  if (!available) {
     throw new Error('Administrator access has already been initialized for this server.');
   }
   bootstrapLock = true;
   try {
     const cleanEmail = params.email.trim().toLowerCase();
-    const account = upsertCustomPortalAccount({
+    const account = await upsertCustomPortalAccount({
       email: cleanEmail,
       fullName: params.fullName?.trim() || 'Ithuteng Principal Admin',
       role: 'admin',
@@ -317,7 +544,7 @@ export function claimFirstRunAdmin(params: {
       status: 'active',
       password: params.password,
     });
-    claimedAdminEmail = cleanEmail;
+    devOnlyClaimedAdminEmail = cleanEmail;
     return account;
   } catch (err) {
     bootstrapLock = false;
@@ -325,10 +552,10 @@ export function claimFirstRunAdmin(params: {
   }
 }
 
-export function verifyCustomCredentials(
+export async function verifyCustomCredentials(
   email: string,
   password: string
-): CustomPortalAccount | null {
+): Promise<CustomPortalAccount | null> {
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail || !password) return null;
 
@@ -341,22 +568,23 @@ export function verifyCustomCredentials(
       providedBuf.length === expectedBuf.length &&
       crypto.timingSafeEqual(providedBuf, expectedBuf)
     ) {
-      const existing = customUsersByEmail.get(cleanEmail);
-      return (
-        existing ||
-        upsertCustomPortalAccount({
-          email: cleanEmail,
-          fullName: 'Ithuteng Administrator',
-          role: 'admin',
-          grade: 'All',
-          status: 'active',
-        })
-      );
+      const existing = await getCustomAccountByEmail(cleanEmail).catch(() => undefined);
+      if (existing) {
+        if (existing.status !== 'active') return null;
+        return existing;
+      }
+      return await upsertCustomPortalAccount({
+        email: cleanEmail,
+        fullName: 'Ithuteng Administrator',
+        role: 'admin',
+        grade: 'All',
+        status: 'active',
+      });
     }
   }
 
-  // Option B: Check server-side scrypt hashed credential record
-  const account = customUsersByEmail.get(cleanEmail);
+  // Option B: Check server-side scrypt hashed credential record in Supabase PostgreSQL
+  const account = await getCustomAccountByEmail(cleanEmail);
   if (!account || !account.passwordHash || account.status !== 'active') {
     return null;
   }

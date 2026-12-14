@@ -24,7 +24,11 @@ import {
   doc,
   getDocFromServer,
 } from 'firebase/firestore';
-import firebaseConfig from './firebaseProjectConfig';
+import firebaseConfig, {
+  firebaseConfigError,
+  isFirebaseConfigValid,
+} from './firebaseProjectConfig';
+import { resolveApiUrl } from './apiClient';
 import {
   exchangeFirebaseTokenForJwt,
   getValidMemoryAccessToken,
@@ -32,7 +36,17 @@ import {
   revokeBackendJwt,
 } from './apiSession';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+const safeInitConfig = isFirebaseConfigValid
+  ? firebaseConfig
+  : {
+      ...firebaseConfig,
+      apiKey: firebaseConfig.apiKey || 'unconfigured',
+      authDomain: firebaseConfig.authDomain || 'unconfigured.firebaseapp.com',
+      projectId: firebaseConfig.projectId || 'unconfigured',
+      appId: firebaseConfig.appId || '1:0:web:unconfigured',
+    };
+
+const app = getApps().length ? getApp() : initializeApp(safeInitConfig);
 
 function createPersistentAuth() {
   try {
@@ -50,7 +64,11 @@ function createPersistentAuth() {
 }
 
 export const auth = createPersistentAuth();
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db =
+  firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(app);
+export { firebaseConfigError, isFirebaseConfigValid };
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -67,7 +85,7 @@ const PROVISIONER_APP_NAME = 'ithuteng-user-provisioner';
 function getProvisionerAuth() {
   let secondaryApp: FirebaseApp;
   const existing = getApps().find((a) => a.name === PROVISIONER_APP_NAME);
-  secondaryApp = existing ?? initializeApp(firebaseConfig, PROVISIONER_APP_NAME);
+  secondaryApp = existing ?? initializeApp(safeInitConfig, PROVISIONER_APP_NAME);
   return getAuth(secondaryApp);
 }
 
@@ -376,17 +394,18 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     return headers;
   };
 
-  let res = await fetch(input, { ...init, headers: buildHeaders(token!) });
+  const targetUrl = resolveApiUrl(input);
+  let res = await fetch(targetUrl, { ...init, headers: buildHeaders(token!) });
 
   if (res.status === 401) {
     const rotated = await refreshBackendJwt();
     if (rotated) {
-      res = await fetch(input, { ...init, headers: buildHeaders(rotated) });
+      res = await fetch(targetUrl, { ...init, headers: buildHeaders(rotated) });
     } else if (auth.currentUser) {
       const freshFirebase = await auth.currentUser.getIdToken(true);
       await exchangeFirebaseTokenForJwt(freshFirebase).catch(() => undefined);
       const nextToken = (await getValidMemoryAccessToken()) || freshFirebase;
-      res = await fetch(input, { ...init, headers: buildHeaders(nextToken) });
+      res = await fetch(targetUrl, { ...init, headers: buildHeaders(nextToken) });
     }
   }
 

@@ -136,7 +136,7 @@ export async function exportWorkspaceBackup(): Promise<{
       version: 1,
       exportedAt: new Date().toISOString(),
       sourceProjectId: firebaseConfig.projectId,
-      sourceDatabaseId: firebaseConfig.firestoreDatabaseId,
+      sourceDatabaseId: firebaseConfig.firestoreDatabaseId || '(default)',
       collections,
       chatMessages,
     },

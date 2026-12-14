@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -5,10 +6,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import multer from 'multer';
-import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI, Type } from '@google/genai';
-import { initializeApp, getApps, getApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import { cert, getApp, getApps, initializeApp, type App as FirebaseAdminApp } from 'firebase-admin/app';
+import { getAuth, type Auth as FirebaseAdminAuth } from 'firebase-admin/auth';
 import {
   claimFirstRunAdmin,
   createRateLimiter,
@@ -16,13 +16,21 @@ import {
   hasEnvAdminPasscode,
   isBootstrapAdminEmail,
   isFirstRunAdminClaimAvailable,
+  isProductionRuntime,
   issueJwtPair,
   revokeJwtId,
   upsertCustomPortalAccount,
+  validateJwtStartupConfig,
   verifyCustomCredentials,
   verifyNodeJwt,
   type PortalRole,
+  type TeachingAssignmentInput,
 } from './src/server/jwtAuth.ts';
+import {
+  checkSupabaseConnectivity,
+  getSupabaseAdminClient,
+  getSupabaseServerConfig,
+} from './src/server/supabaseAdmin.ts';
 import {
   computeBackendAnalytics,
   type AnalyticsAttendanceInput,
@@ -36,17 +44,85 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const firebaseConfig = JSON.parse(
-  fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf-8')
-) as { projectId: string; firestoreDatabaseId?: string };
+interface LocalFirebaseConfig {
+  projectId?: string;
+  firestoreDatabaseId?: string;
+}
 
-const adminApp = getApps().length
-  ? getApp()
-  : initializeApp({
-      projectId: firebaseConfig.projectId,
-    });
+function loadFirebaseServerConfig(): {
+  projectId: string;
+  firestoreDatabaseId: string;
+  clientEmail: string;
+  privateKey: string;
+} {
+  let localCfg: LocalFirebaseConfig = {};
+  const localConfigPath = path.join(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(localConfigPath)) {
+    try {
+      localCfg = JSON.parse(fs.readFileSync(localConfigPath, 'utf-8')) as LocalFirebaseConfig;
+    } catch {
+      localCfg = {};
+    }
+  }
 
-const adminAuth = getAuth(adminApp);
+  const projectId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    localCfg.projectId ||
+    ''
+  ).trim();
+  const firestoreDatabaseId = (
+    process.env.FIREBASE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+    localCfg.firestoreDatabaseId ||
+    '(default)'
+  ).trim();
+  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+  const privateKey = (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+
+  return {
+    projectId,
+    firestoreDatabaseId,
+    clientEmail,
+    privateKey,
+  };
+}
+
+const firebaseServerConfig = loadFirebaseServerConfig();
+
+let adminApp: FirebaseAdminApp | null = null;
+let adminAuth: FirebaseAdminAuth | null = null;
+
+if (firebaseServerConfig.projectId) {
+  try {
+    if (getApps().length > 0) {
+      adminApp = getApp();
+    } else if (firebaseServerConfig.clientEmail && firebaseServerConfig.privateKey) {
+      adminApp = initializeApp({
+        credential: cert({
+          projectId: firebaseServerConfig.projectId,
+          clientEmail: firebaseServerConfig.clientEmail,
+          privateKey: firebaseServerConfig.privateKey,
+        }),
+        projectId: firebaseServerConfig.projectId,
+      });
+    } else {
+      adminApp = initializeApp({
+        projectId: firebaseServerConfig.projectId,
+      });
+    }
+    adminAuth = getAuth(adminApp);
+  } catch (err) {
+    console.error(
+      '[Firebase Admin] Initialization failed:',
+      err instanceof Error ? err.message : err
+    );
+  }
+} else {
+  console.warn(
+    '[Firebase Admin] FIREBASE_PROJECT_ID is not set and firebase-applet-config.json was not found. Firebase token verification is disabled.'
+  );
+}
 
 function resolveGeminiApiKey(): string | undefined {
   const candidates = [
@@ -54,9 +130,9 @@ function resolveGeminiApiKey(): string | undefined {
     process.env.GOOGLE_API_KEY,
     process.env.API_KEY,
   ];
-  return candidates.find(
-    (k) => typeof k === 'string' && k.trim().length > 0 && k.trim() !== 'MY_GEMINI_API_KEY'
-  )?.trim();
+  return candidates
+    .find((k) => typeof k === 'string' && k.trim().length > 0 && k.trim() !== 'MY_GEMINI_API_KEY')
+    ?.trim();
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -83,6 +159,54 @@ function parseGeminiJson<T>(rawText: string | undefined, fallback = '{}'): T {
   return JSON.parse(stripped || fallback) as T;
 }
 
+async function executeGeminiWithRetry<T>(operation: () => Promise<T>, maxRetries = 1): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransient =
+        msg.includes('429') ||
+        msg.includes('503') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('ECONNRESET');
+      if (!isTransient || attempt === maxRetries) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 650 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
+function sendGeminiError(res: express.Response, err: unknown, fallbackMessage: string): void {
+  const raw = err instanceof Error ? err.message : String(err || fallbackMessage);
+  const lower = raw.toLowerCase();
+
+  if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
+    res.status(429).json({
+      error: 'Gemini AI rate limit or quota exceeded. Please wait a moment and try again.',
+    });
+    return;
+  }
+  if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
+    res.status(503).json({
+      error: 'Gemini API key is invalid or lacks permission on the server.',
+    });
+    return;
+  }
+  if (err instanceof SyntaxError || lower.includes('json')) {
+    res.status(502).json({
+      error: 'Gemini returned a malformed response. Please retry your request.',
+    });
+    return;
+  }
+  res.status(500).json({ error: raw || fallbackMessage });
+}
+
 export interface AuthenticatedPrincipal {
   uid: string;
   email: string;
@@ -92,7 +216,7 @@ export interface AuthenticatedPrincipal {
   authSource: 'firebase' | 'custom_jwt';
   grade?: string;
   subjectIds?: string[];
-  teachingAssignments?: Array<{ grade: string; subjectId: string; subjectName?: string }>;
+  teachingAssignments?: TeachingAssignmentInput[];
   jti?: string;
   exp?: number;
 }
@@ -125,23 +249,80 @@ function isValidEmailFormat(email: string): boolean {
 
 const VALID_ROLES = new Set<PortalRole>(['admin', 'teacher', 'learner', 'parent']);
 
+function parseAllowedCorsOrigins(): Set<string> {
+  const allowed = new Set<string>();
+  const rawList = [
+    process.env.CORS_ORIGIN || '',
+    process.env.FRONTEND_URL || '',
+    process.env.RENDER_EXTERNAL_URL || '',
+    process.env.APP_URL || '',
+  ]
+    .join(',')
+    .split(',');
+
+  for (const candidate of rawList) {
+    const trimmed = candidate.trim().replace(/\/+$/, '');
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        allowed.add(parsed.origin);
+      }
+    } catch {
+      // Ignore invalid origin strings
+    }
+  }
+
+  if (!isProductionRuntime()) {
+    allowed.add('http://localhost:3000');
+    allowed.add('http://127.0.0.1:3000');
+    allowed.add('http://localhost:5173');
+    allowed.add('http://127.0.0.1:5173');
+  }
+
+  return allowed;
+}
+
+function isOriginAllowed(origin: string, allowlist: Set<string>, reqHost?: string): boolean {
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
+  if (allowlist.has(cleanOrigin)) return true;
+
+  try {
+    const parsed = new URL(cleanOrigin);
+    if (reqHost && parsed.host.toLowerCase() === reqHost.toLowerCase()) {
+      return true;
+    }
+    if (
+      !isProductionRuntime() &&
+      (parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname.endsWith('.run.app'))
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 interface FirestoreUserDocInfo {
   role?: PortalRole;
   fullName?: string;
   status?: 'active' | 'inactive' | 'restricted';
   grade?: string;
   subjectIds?: string[];
-  teachingAssignments?: Array<{ grade: string; subjectId: string; subjectName?: string }>;
+  teachingAssignments?: TeachingAssignmentInput[];
 }
 
 async function lookupFirestoreUserProfile(
   uid: string,
   firebaseIdToken: string
 ): Promise<FirestoreUserDocInfo | null> {
-  if (!uid || !firebaseIdToken || !firebaseConfig.projectId) return null;
-  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  if (!uid || !firebaseIdToken || !firebaseServerConfig.projectId) return null;
+  const dbId = firebaseServerConfig.firestoreDatabaseId || '(default)';
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    firebaseConfig.projectId
+    firebaseServerConfig.projectId
   )}/databases/${encodeURIComponent(dbId)}/documents/users/${encodeURIComponent(uid)}`;
   try {
     const resp = await fetch(url, {
@@ -165,7 +346,7 @@ async function lookupFirestoreUserProfile(
     const f = data.fields || {};
     const rawRole = f.role?.stringValue as PortalRole | undefined;
     const rawStatus = f.status?.stringValue as 'active' | 'inactive' | 'restricted' | undefined;
-    const teachingAssignments: Array<{ grade: string; subjectId: string; subjectName?: string }> = [];
+    const teachingAssignments: TeachingAssignmentInput[] = [];
     for (const entry of f.teachingAssignments?.arrayValue?.values || []) {
       const mf = entry.mapValue?.fields;
       const grade = mf?.grade?.stringValue;
@@ -211,10 +392,18 @@ async function requireAuth(
     return;
   }
 
-  // 1. Check Node.js HS256 JWT first
-  const jwtClaims = verifyNodeJwt(token, 'access');
+  // 1. Check Node.js HS256 JWT first (verifies signature, expiry, and DB revocation list)
+  const jwtClaims = await verifyNodeJwt(token, 'access');
   if (jwtClaims) {
-    const customAccount = jwtClaims.email ? getCustomAccountByEmail(jwtClaims.email) : undefined;
+    let customAccount;
+    try {
+      customAccount = jwtClaims.email ? await getCustomAccountByEmail(jwtClaims.email) : undefined;
+    } catch (err) {
+      console.error('[Auth] Account lookup failed:', err instanceof Error ? err.message : err);
+      res.status(503).json({ error: 'Authentication database temporarily unavailable.' });
+      return;
+    }
+
     if (customAccount && customAccount.status !== 'active') {
       res.status(403).json({ error: 'Your account is currently inactive or restricted.' });
       return;
@@ -237,16 +426,24 @@ async function requireAuth(
   }
 
   // 2. Fallback to Firebase ID Token verification
+  if (!adminAuth) {
+    res.status(401).json({ error: 'Invalid or expired session token.' });
+    return;
+  }
+
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     const email = (decoded.email || '').trim().toLowerCase();
-    const customAccount = email ? getCustomAccountByEmail(email) : undefined;
+    const customAccount = email
+      ? await getCustomAccountByEmail(email).catch(() => undefined)
+      : undefined;
     const firestoreUser =
       !customAccount || !customAccount.teachingAssignments
         ? await lookupFirestoreUserProfile(decoded.uid, token)
         : null;
 
-    if (firestoreUser?.status && firestoreUser.status !== 'active') {
+    const effectiveStatus = firestoreUser?.status || customAccount?.status;
+    if (effectiveStatus && effectiveStatus !== 'active') {
       res.status(403).json({ error: 'Your account is currently inactive or restricted.' });
       return;
     }
@@ -263,7 +460,7 @@ async function requireAuth(
       'User';
 
     if (email && firestoreUser?.role) {
-      upsertCustomPortalAccount({
+      await upsertCustomPortalAccount({
         uid: decoded.uid,
         email,
         fullName,
@@ -272,7 +469,7 @@ async function requireAuth(
         subjectIds: firestoreUser.subjectIds,
         teachingAssignments: firestoreUser.teachingAssignments,
         status: firestoreUser.status || 'active',
-      });
+      }).catch(() => undefined);
     }
 
     req.user = {
@@ -288,34 +485,9 @@ async function requireAuth(
     };
     next();
   } catch (err) {
-    console.error('Token verification failed:', err);
+    console.error('[Auth] Firebase token verification failed:', err instanceof Error ? err.message : err);
     res.status(401).json({ error: 'Invalid or expired session token.' });
   }
-}
-
-function getSupabaseVideoConfig() {
-  const url = (process.env.SUPABASE_URL || '').trim();
-  const serviceKey = (
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    ''
-  ).trim();
-  const bucket = (process.env.SUPABASE_VIDEOS_BUCKET || 'Ithuteng').trim() || 'Ithuteng';
-  let validUrl = false;
-  if (url) {
-    try {
-      const parsed = new URL(url);
-      validUrl = parsed.protocol === 'https:' || parsed.protocol === 'http:';
-    } catch {
-      validUrl = false;
-    }
-  }
-  return {
-    configured: Boolean(validUrl && serviceKey),
-    url,
-    serviceKey,
-    bucket,
-  };
 }
 
 const ALLOWED_VIDEO_MIMES = new Set([
@@ -346,9 +518,6 @@ const videoUploadMiddleware = multer({
   },
 });
 
-const MATERIALS_UPLOAD_DIR = path.join(__dirname, 'uploads', 'materials');
-fs.mkdirSync(MATERIALS_UPLOAD_DIR, { recursive: true });
-
 const ALLOWED_MATERIAL_MIMES = new Set([
   'application/pdf',
   'image/png',
@@ -366,25 +535,158 @@ const materialUploadMiddleware = multer({
   fileFilter: (_req, file, cb) => {
     const extOk = ALLOWED_MATERIAL_EXTS.test(path.basename(file.originalname || ''));
     const mimeOk = ALLOWED_MATERIAL_MIMES.has((file.mimetype || '').toLowerCase());
-    if (mimeOk || extOk) {
+    if (mimeOk && extOk) {
       cb(null, true);
     } else {
-      cb(new Error('Only PDF, PNG, JPG, WEBP, or GIF files are supported.'));
+      cb(new Error('Only PDF, PNG, JPG, JPEG, WEBP, or GIF files with matching extensions are supported.'));
     }
   },
 });
 
+function hasValidMaterialMagicBytes(buffer: Buffer, ext: string): boolean {
+  if (buffer.length < 4) return false;
+  if (ext === '.pdf') {
+    return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+  }
+  if (ext === '.png') {
+    return (
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47
+    );
+  }
+  if (ext === '.jpg' || ext === '.jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (ext === '.gif') {
+    const header = buffer.subarray(0, 4).toString('ascii');
+    return header === 'GIF8';
+  }
+  if (ext === '.webp') {
+    return (
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+async function ensureStorageBucket(params: {
+  bucketName: string;
+  isPublic: boolean;
+  fileSizeLimit: number;
+  allowedMimeTypes: string[];
+}): Promise<boolean> {
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    throw new Error('Supabase Storage is not configured on the server.');
+  }
+
+  let bucketIsPublic = params.isPublic;
+  const { data: existingBucket, error: lookupErr } = await supabase.storage.getBucket(
+    params.bucketName
+  );
+  if (lookupErr) {
+    const { error: createErr } = await supabase.storage.createBucket(params.bucketName, {
+      public: params.isPublic,
+      fileSizeLimit: params.fileSizeLimit,
+      allowedMimeTypes: params.allowedMimeTypes,
+    });
+    if (createErr && !createErr.message.toLowerCase().includes('already exists')) {
+      throw new Error(`Supabase bucket setup failed: ${createErr.message}`);
+    }
+  } else if (existingBucket) {
+    bucketIsPublic = Boolean(existingBucket.public);
+    if (existingBucket.public !== params.isPublic) {
+      const { error: updateErr } = await supabase.storage.updateBucket(params.bucketName, {
+        public: params.isPublic,
+        fileSizeLimit: params.fileSizeLimit,
+        allowedMimeTypes: params.allowedMimeTypes,
+      });
+      if (!updateErr) {
+        bucketIsPublic = params.isPublic;
+      }
+    }
+  }
+  return bucketIsPublic;
+}
+
+async function resolveStorageAssetUrl(
+  bucketName: string,
+  objectPath: string,
+  bucketIsPublic: boolean
+): Promise<string> {
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    throw new Error('Supabase Storage client is unavailable.');
+  }
+  if (bucketIsPublic) {
+    const { data: pubData } = supabase.storage.from(bucketName).getPublicUrl(objectPath);
+    if (!pubData?.publicUrl) {
+      throw new Error('Could not resolve public storage URL.');
+    }
+    return pubData.publicUrl;
+  }
+  const { data: signedData, error: signedErr } = await supabase.storage
+    .from(bucketName)
+    .createSignedUrl(objectPath, 60 * 60 * 24 * 365);
+  if (signedErr || !signedData?.signedUrl) {
+    throw new Error(signedErr?.message || 'Could not create signed storage URL.');
+  }
+  return signedData.signedUrl;
+}
+
+let serverStarted = false;
+
 async function startServer() {
+  if (serverStarted) return;
+  serverStarted = true;
+
+  // Fail-fast in production if JWT_SECRET is missing or weak
+  validateJwtStartupConfig();
+
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
 
-  // Baseline HTTP security headers (iframe-compatible; no X-Frame-Options: DENY)
+  const allowedCorsOrigins = parseAllowedCorsOrigins();
+
+  // Secure CORS & baseline HTTP security headers (iframe-compatible; no X-Frame-Options: DENY)
   app.use('/api', (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+
+    const origin = req.headers.origin;
+    if (origin) {
+      const reqHost = req.get('x-forwarded-host') || req.get('host') || undefined;
+      if (isOriginAllowed(origin, allowedCorsOrigins, reqHost)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Authorization, Content-Type, Accept, X-Requested-With'
+        );
+        res.setHeader('Access-Control-Max-Age', '86400');
+      } else {
+        if (req.method === 'OPTIONS') {
+          res.status(403).json({ error: 'CORS origin not allowed.' });
+          return;
+        }
+        res.status(403).json({ error: 'Cross-origin request blocked by CORS policy.' });
+        return;
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
     if (req.path.startsWith('/auth') || req.path.startsWith('/analytics')) {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Pragma', 'no-cache');
@@ -392,12 +694,18 @@ async function startServer() {
     next();
   });
 
-  app.get('/api/health', (_req, res) => {
-    const supa = getSupabaseVideoConfig();
+  app.get('/api/health', async (_req, res) => {
+    const supaCfg = getSupabaseServerConfig();
+    const dbCheck = await checkSupabaseConnectivity();
     res.json({
       status: 'ok',
+      environment: isProductionRuntime() ? 'production' : 'development',
       aiConfigured: Boolean(resolveGeminiApiKey()),
-      supabaseConfigured: supa.configured,
+      firebaseConfigured: Boolean(firebaseServerConfig.projectId && adminAuth),
+      supabaseConfigured: supaCfg.configured,
+      databaseReachable: dbCheck.databaseReachable,
+      materialsBucket: supaCfg.buckets.materialsBucket,
+      videosBucket: supaCfg.buckets.videosBucket,
       jwtEnabled: true,
       analyticsEnabled: true,
     });
@@ -406,17 +714,19 @@ async function startServer() {
   // =========================================================================
   // Node.js Custom Authentication & HS256 JWT Session Endpoints
   // =========================================================================
-  app.get('/api/auth/status', (_req, res) => {
+  app.get('/api/auth/status', async (_req, res) => {
+    const firstRunBootstrapAvailable = await isFirstRunAdminClaimAvailable();
     res.json({
-      firstRunBootstrapAvailable: isFirstRunAdminClaimAvailable(),
+      firstRunBootstrapAvailable,
       envAdminConfigured: hasEnvAdminPasscode(),
       jwtAlgorithm: 'HS256',
       accessTtlSeconds: 900,
       defaultBootstrapEmail: 'maven8562@gmail.com',
+      databaseBacked: Boolean(getSupabaseAdminClient()),
     });
   });
 
-  app.post('/api/auth/bootstrap-admin', (req, res) => {
+  app.post('/api/auth/bootstrap-admin', async (req, res) => {
     const limit = authSensitiveLimiter(`bootstrap:${getClientIp(req)}`);
     if (!limit.allowed) {
       res.setHeader('Retry-After', String(limit.retryAfterSeconds));
@@ -424,7 +734,7 @@ async function startServer() {
       return;
     }
 
-    if (!isFirstRunAdminClaimAvailable()) {
+    if (!(await isFirstRunAdminClaimAvailable())) {
       res.status(409).json({
         error: 'Primary administrator access is already configured for this backend.',
       });
@@ -453,7 +763,7 @@ async function startServer() {
     }
 
     try {
-      const account = claimFirstRunAdmin({
+      const account = await claimFirstRunAdmin({
         email: cleanEmail,
         fullName: cleanName,
         password: rawPassword,
@@ -474,7 +784,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const limit = authSensitiveLimiter(`login:${getClientIp(req)}`);
     if (!limit.allowed) {
       res.setHeader('Retry-After', String(limit.retryAfterSeconds));
@@ -494,23 +804,28 @@ async function startServer() {
       return;
     }
 
-    const account = verifyCustomCredentials(cleanEmail, rawPassword);
-    if (!account) {
-      res.status(401).json({
-        error: 'Invalid credentials or your custom backend passcode has not been provisioned yet.',
-      });
-      return;
-    }
+    try {
+      const account = await verifyCustomCredentials(cleanEmail, rawPassword);
+      if (!account) {
+        res.status(401).json({
+          error: 'Invalid credentials or your custom backend passcode has not been provisioned yet.',
+        });
+        return;
+      }
 
-    const tokens = issueJwtPair({
-      uid: account.uid,
-      email: account.email,
-      fullName: account.fullName,
-      role: account.role,
-      email_verified: true,
-      authSource: 'custom_jwt',
-    });
-    res.json(tokens);
+      const tokens = issueJwtPair({
+        uid: account.uid,
+        email: account.email,
+        fullName: account.fullName,
+        role: account.role,
+        email_verified: true,
+        authSource: 'custom_jwt',
+      });
+      res.json(tokens);
+    } catch (err) {
+      console.error('[Auth] Custom login failed:', err instanceof Error ? err.message : err);
+      res.status(503).json({ error: 'Authentication service is temporarily unavailable.' });
+    }
   });
 
   app.post('/api/auth/exchange', async (req, res) => {
@@ -518,6 +833,11 @@ async function startServer() {
     if (!limit.allowed) {
       res.setHeader('Retry-After', String(limit.retryAfterSeconds));
       res.status(429).json({ error: 'Too many session exchange requests.' });
+      return;
+    }
+
+    if (!adminAuth) {
+      res.status(503).json({ error: 'Firebase Admin verification is not configured on the server.' });
       return;
     }
 
@@ -543,12 +863,14 @@ async function startServer() {
       }
 
       const firestoreUser = await lookupFirestoreUserProfile(decoded.uid, rawToken);
-      if (firestoreUser?.status && firestoreUser.status !== 'active') {
+      const existing = await getCustomAccountByEmail(email).catch(() => undefined);
+
+      const effectiveStatus = firestoreUser?.status || existing?.status;
+      if (effectiveStatus && effectiveStatus !== 'active') {
         res.status(403).json({ error: 'Account is inactive or restricted.' });
         return;
       }
 
-      const existing = getCustomAccountByEmail(email);
       const role: PortalRole =
         decoded.email_verified && isBootstrapAdminEmail(email)
           ? 'admin'
@@ -560,7 +882,7 @@ async function startServer() {
         email.split('@')[0] ||
         'Ithuteng Member';
 
-      upsertCustomPortalAccount({
+      await upsertCustomPortalAccount({
         uid: decoded.uid,
         email,
         fullName: resolvedName,
@@ -568,7 +890,9 @@ async function startServer() {
         grade: firestoreUser?.grade,
         subjectIds: firestoreUser?.subjectIds,
         teachingAssignments: firestoreUser?.teachingAssignments,
-        status: firestoreUser?.status || 'active',
+        status: effectiveStatus || 'active',
+      }).catch((err) => {
+        console.warn('[Auth] Could not sync exchanged account to PostgreSQL:', err instanceof Error ? err.message : err);
       });
 
       const tokens = issueJwtPair({
@@ -581,12 +905,12 @@ async function startServer() {
       });
       res.json(tokens);
     } catch (err) {
-      console.error('Firebase token exchange failed:', err);
+      console.error('[Auth] Firebase token exchange failed:', err instanceof Error ? err.message : err);
       res.status(401).json({ error: 'Invalid or expired Firebase token.' });
     }
   });
 
-  app.post('/api/auth/refresh', (req, res) => {
+  app.post('/api/auth/refresh', async (req, res) => {
     const limit = tokenExchangeLimiter(`refresh:${getClientIp(req)}`);
     if (!limit.allowed) {
       res.setHeader('Retry-After', String(limit.retryAfterSeconds));
@@ -600,16 +924,21 @@ async function startServer() {
       return;
     }
 
-    const claims = verifyNodeJwt(refreshToken.trim(), 'refresh');
+    const claims = await verifyNodeJwt(refreshToken.trim(), 'refresh');
     if (!claims) {
       res.status(401).json({ error: 'Refresh token is invalid, expired, or revoked.' });
       return;
     }
 
-    // Rotate refresh token immediately
-    revokeJwtId(claims.jti, claims.exp);
+    // Rotate refresh token immediately and persist revocation to prevent replay
+    await revokeJwtId(claims.jti, claims.exp, 'refresh', claims.uid);
 
-    const existing = getCustomAccountByEmail(claims.email);
+    const existing = await getCustomAccountByEmail(claims.email).catch(() => undefined);
+    if (existing && existing.status !== 'active') {
+      res.status(403).json({ error: 'Your account is currently inactive or restricted.' });
+      return;
+    }
+
     const resolvedRole: PortalRole =
       claims.email_verified && isBootstrapAdminEmail(claims.email)
         ? 'admin'
@@ -626,20 +955,20 @@ async function startServer() {
     res.json(nextPair);
   });
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     const header = req.headers.authorization;
     if (header && header.startsWith('Bearer ')) {
       const accessToken = header.slice('Bearer '.length).trim();
-      const claims = verifyNodeJwt(accessToken, 'access');
+      const claims = await verifyNodeJwt(accessToken, 'access');
       if (claims) {
-        revokeJwtId(claims.jti, claims.exp);
+        await revokeJwtId(claims.jti, claims.exp, 'access', claims.uid);
       }
     }
     const { refreshToken } = (req.body || {}) as { refreshToken?: unknown };
     if (typeof refreshToken === 'string' && refreshToken.trim()) {
-      const refClaims = verifyNodeJwt(refreshToken.trim(), 'refresh');
+      const refClaims = await verifyNodeJwt(refreshToken.trim(), 'refresh');
       if (refClaims) {
-        revokeJwtId(refClaims.jti, refClaims.exp);
+        await revokeJwtId(refClaims.jti, refClaims.exp, 'refresh', refClaims.uid);
       }
     }
     res.json({ revoked: true });
@@ -649,7 +978,7 @@ async function startServer() {
     res.json({ user: req.user });
   });
 
-  app.post('/api/auth/register-portal-user', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/register-portal-user', requireAuth, async (req: AuthedRequest, res) => {
     if (req.user?.role !== 'admin') {
       res.status(403).json({ error: 'Only Administrators can provision backend credentials.' });
       return;
@@ -661,12 +990,17 @@ async function startServer() {
       return;
     }
 
-    const { uid, email, fullName, role, grade, password } = (req.body || {}) as {
+    const { uid, email, fullName, role, grade, subjectIds, teachingAssignments, status, password } = (
+      req.body || {}
+    ) as {
       uid?: unknown;
       email?: unknown;
       fullName?: unknown;
       role?: unknown;
       grade?: unknown;
+      subjectIds?: unknown;
+      teachingAssignments?: unknown;
+      status?: unknown;
       password?: unknown;
     };
 
@@ -688,26 +1022,43 @@ async function startServer() {
       return;
     }
 
-    const saved = upsertCustomPortalAccount({
-      uid: typeof uid === 'string' && uid.trim() ? uid.trim().slice(0, 128) : undefined,
-      email: cleanEmail,
-      fullName: cleanName,
-      role: cleanRole,
-      grade: typeof grade === 'string' ? grade.slice(0, 32) : undefined,
-      password: cleanPassword || undefined,
-    });
+    try {
+      const saved = await upsertCustomPortalAccount({
+        uid: typeof uid === 'string' && uid.trim() ? uid.trim().slice(0, 128) : undefined,
+        email: cleanEmail,
+        fullName: cleanName,
+        role: cleanRole,
+        grade: typeof grade === 'string' ? grade.slice(0, 32) : undefined,
+        subjectIds: Array.isArray(subjectIds)
+          ? subjectIds.filter((id): id is string => typeof id === 'string').slice(0, 40)
+          : undefined,
+        teachingAssignments: Array.isArray(teachingAssignments)
+          ? teachingAssignments
+              .filter(
+                (a): a is TeachingAssignmentInput =>
+                  Boolean(a && typeof a.grade === 'string' && typeof a.subjectId === 'string')
+              )
+              .slice(0, 40)
+          : undefined,
+        status: status === 'inactive' || status === 'restricted' ? status : 'active',
+        password: cleanPassword || undefined,
+      });
 
-    res.status(201).json({
-      uid: saved.uid,
-      email: saved.email,
-      fullName: saved.fullName,
-      role: saved.role,
-      status: saved.status,
-      hasPassword: Boolean(saved.passwordHash),
-    });
+      res.status(201).json({
+        uid: saved.uid,
+        email: saved.email,
+        fullName: saved.fullName,
+        role: saved.role,
+        status: saved.status,
+        hasPassword: Boolean(saved.passwordHash),
+      });
+    } catch (err) {
+      console.error('[Auth] Register portal user failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to persist account.' });
+    }
   });
 
-  app.post('/api/auth/sync-directory-roles', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/sync-directory-roles', requireAuth, async (req: AuthedRequest, res) => {
     if (req.user?.role !== 'admin') {
       res.status(403).json({ error: 'Administrator privileges required.' });
       return;
@@ -720,7 +1071,7 @@ async function startServer() {
         role?: string;
         grade?: string;
         subjectIds?: string[];
-        teachingAssignments?: Array<{ grade: string; subjectId: string; subjectName?: string }>;
+        teachingAssignments?: TeachingAssignmentInput[];
         status?: string;
       }>;
     };
@@ -730,34 +1081,43 @@ async function startServer() {
     }
 
     let synced = 0;
+    let failed = 0;
     for (const item of members.slice(0, 300)) {
       const email = typeof item?.email === 'string' ? item.email.trim().toLowerCase() : '';
       const role = typeof item?.role === 'string' ? (item.role as PortalRole) : 'learner';
       if (!isValidEmailFormat(email) || !VALID_ROLES.has(role)) continue;
-      upsertCustomPortalAccount({
-        uid: typeof item.uid === 'string' && item.uid.trim() ? item.uid.trim().slice(0, 128) : undefined,
-        email,
-        fullName: typeof item.fullName === 'string' ? item.fullName.slice(0, 120) : email.split('@')[0],
-        role,
-        grade: typeof item.grade === 'string' ? item.grade.slice(0, 32) : undefined,
-        subjectIds: Array.isArray(item.subjectIds)
-          ? item.subjectIds.filter((id): id is string => typeof id === 'string').slice(0, 40)
-          : undefined,
-        teachingAssignments: Array.isArray(item.teachingAssignments)
-          ? item.teachingAssignments
-              .filter(
-                (a): a is { grade: string; subjectId: string; subjectName?: string } =>
-                  Boolean(a && typeof a.grade === 'string' && typeof a.subjectId === 'string')
-              )
-              .slice(0, 40)
-          : undefined,
-        status:
-          item.status === 'inactive' || item.status === 'restricted' ? item.status : 'active',
-      });
-      synced += 1;
+      try {
+        await upsertCustomPortalAccount({
+          uid:
+            typeof item.uid === 'string' && item.uid.trim()
+              ? item.uid.trim().slice(0, 128)
+              : undefined,
+          email,
+          fullName:
+            typeof item.fullName === 'string' ? item.fullName.slice(0, 120) : email.split('@')[0],
+          role,
+          grade: typeof item.grade === 'string' ? item.grade.slice(0, 32) : undefined,
+          subjectIds: Array.isArray(item.subjectIds)
+            ? item.subjectIds.filter((id): id is string => typeof id === 'string').slice(0, 40)
+            : undefined,
+          teachingAssignments: Array.isArray(item.teachingAssignments)
+            ? item.teachingAssignments
+                .filter(
+                  (a): a is TeachingAssignmentInput =>
+                    Boolean(a && typeof a.grade === 'string' && typeof a.subjectId === 'string')
+                )
+                .slice(0, 40)
+            : undefined,
+          status:
+            item.status === 'inactive' || item.status === 'restricted' ? item.status : 'active',
+        });
+        synced += 1;
+      } catch {
+        failed += 1;
+      }
     }
 
-    res.json({ synced });
+    res.json({ synced, failed });
   });
 
   // =========================================================================
@@ -888,15 +1248,21 @@ async function startServer() {
     });
   });
 
+  // =========================================================================
+  // Supabase Storage — Materials (25 MB) & Videos (150 MB)
+  // =========================================================================
   app.get('/api/videos/storage-status', requireAuth, (req: AuthedRequest, res) => {
     if (req.user?.role !== 'admin' && req.user?.role !== 'teacher') {
-      res.status(403).json({ error: 'Only teachers or administrators can upload lesson videos.' });
+      res.status(403).json({ error: 'Only teachers or administrators can inspect storage status.' });
       return;
     }
-    const supa = getSupabaseVideoConfig();
+    const supa = getSupabaseServerConfig();
     res.json({
       configured: supa.configured,
-      bucket: supa.bucket,
+      bucket: supa.buckets.videosBucket,
+      videosBucket: supa.buckets.videosBucket,
+      materialsBucket: supa.buckets.materialsBucket,
+      publicReads: supa.buckets.publicReads,
     });
   });
 
@@ -906,11 +1272,12 @@ async function startServer() {
       return;
     }
 
-    const supaCfg = getSupabaseVideoConfig();
-    if (!supaCfg.configured) {
+    const supaCfg = getSupabaseServerConfig();
+    const supabase = getSupabaseAdminClient();
+    if (!supaCfg.configured || !supabase) {
       res.status(503).json({
         error:
-          'Supabase video storage is not configured yet. Add SUPABASE_URL and SUPABASE_SECRET_KEY to AI Studio Secrets, or paste a YouTube/Facebook link instead.',
+          'Supabase Storage is not configured yet. Set SUPABASE_URL and SUPABASE_SECRET_KEY on the backend, or paste a YouTube/Facebook link instead.',
       });
       return;
     }
@@ -934,38 +1301,25 @@ async function startServer() {
       }
 
       try {
-        const supabase = createClient(supaCfg.url, supaCfg.serviceKey, {
-          auth: { persistSession: false, autoRefreshToken: false },
+        const bucketName = supaCfg.buckets.videosBucket;
+        const bucketIsPublic = await ensureStorageBucket({
+          bucketName,
+          isPublic: supaCfg.buckets.publicReads,
+          fileSizeLimit: 150 * 1024 * 1024,
+          allowedMimeTypes: Array.from(ALLOWED_VIDEO_MIMES),
         });
 
-        let bucketIsPublic = true;
-        const { data: existingBucket, error: bucketLookupErr } = await supabase.storage.getBucket(supaCfg.bucket);
-        if (bucketLookupErr) {
-          const { error: createErr } = await supabase.storage.createBucket(supaCfg.bucket, {
-            public: true,
-          });
-          if (createErr && !createErr.message.toLowerCase().includes('already exists')) {
-            throw new Error(`Supabase bucket setup failed: ${createErr.message}`);
-          }
-        } else if (existingBucket && existingBucket.public === false) {
-          const { error: updateBucketErr } = await supabase.storage.updateBucket(supaCfg.bucket, {
-            public: true,
-          });
-          if (updateBucketErr) {
-            bucketIsPublic = false;
-          }
-        }
-
-        const safeUid = (req.user?.uid || 'educator').replace(/[^a-zA-Z0-9_-]/g, '');
+        const safeUid = (req.user?.uid || 'educator').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
         const rawBase = path.basename(file.originalname || 'lesson-video.mp4');
         const safeName = rawBase.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-80) || 'video.mp4';
-        const objectPath = `lessons/${safeUid}/${Date.now()}-${safeName}`;
+        const nonce = crypto.randomBytes(6).toString('hex');
+        const objectPath = `videos/${safeUid}/${Date.now()}-${nonce}-${safeName}`;
         const contentType = ALLOWED_VIDEO_MIMES.has((file.mimetype || '').toLowerCase())
           ? file.mimetype
           : 'video/mp4';
 
         const { error: putErr } = await supabase.storage
-          .from(supaCfg.bucket)
+          .from(bucketName)
           .upload(objectPath, file.buffer, {
             contentType,
             upsert: false,
@@ -976,35 +1330,32 @@ async function startServer() {
           throw new Error(`Supabase upload failed: ${putErr.message}`);
         }
 
-        let resolvedUrl = '';
-        if (bucketIsPublic) {
-          const { data: pubData } = supabase.storage
-            .from(supaCfg.bucket)
-            .getPublicUrl(objectPath);
-          resolvedUrl = pubData?.publicUrl || '';
-        } else {
-          const { data: signedData, error: signedErr } = await supabase.storage
-            .from(supaCfg.bucket)
-            .createSignedUrl(objectPath, 60 * 60 * 24 * 365);
-          if (signedErr) {
-            throw new Error(`Could not create playable video URL: ${signedErr.message}`);
-          }
-          resolvedUrl = signedData?.signedUrl || '';
-        }
+        const resolvedUrl = await resolveStorageAssetUrl(bucketName, objectPath, bucketIsPublic);
 
-        if (!resolvedUrl) {
-          throw new Error('Could not resolve video URL from Supabase Storage.');
-        }
+        void supabase
+          .from('uploaded_assets')
+          .insert({
+            bucket: bucketName,
+            object_path: objectPath,
+            asset_kind: 'video',
+            original_name: file.originalname || safeName,
+            mime_type: contentType,
+            size_bytes: file.size,
+            uploaded_by_uid: req.user?.uid || safeUid,
+            public_url: resolvedUrl,
+          })
+          .then(() => undefined, () => undefined);
 
         res.json({
           url: resolvedUrl,
+          objectPath,
           fileName: safeName,
           mimeType: contentType,
           sizeBytes: file.size,
-          bucket: supaCfg.bucket,
+          bucket: bucketName,
         });
       } catch (err) {
-        console.error('Supabase video upload error:', err);
+        console.error('[Storage] Video upload error:', err instanceof Error ? err.message : err);
         res.status(500).json({
           error: err instanceof Error ? err.message : 'Failed to upload video to Supabase Storage.',
         });
@@ -1015,6 +1366,16 @@ async function startServer() {
   app.post('/api/materials/upload', requireAuth, (req: AuthedRequest, res) => {
     if (req.user?.role !== 'admin' && req.user?.role !== 'teacher') {
       res.status(403).json({ error: 'Only teachers or administrators can upload study materials.' });
+      return;
+    }
+
+    const supaCfg = getSupabaseServerConfig();
+    const supabase = getSupabaseAdminClient();
+    if (!supaCfg.configured || !supabase) {
+      res.status(503).json({
+        error:
+          'Supabase Storage is not configured. Set SUPABASE_URL and SUPABASE_SECRET_KEY on the backend to store PDF and image materials.',
+      });
       return;
     }
 
@@ -1039,7 +1400,15 @@ async function startServer() {
       const rawBase = path.basename(file.originalname || 'material.pdf');
       const safeName = rawBase.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60) || 'material.pdf';
       const ext = path.extname(safeName).toLowerCase();
-      const isPdf = ext === '.pdf' || file.mimetype === 'application/pdf';
+
+      if (!hasValidMaterialMagicBytes(file.buffer, ext)) {
+        res.status(400).json({
+          error: 'File contents do not match a valid PDF, PNG, JPG, WEBP, or GIF document.',
+        });
+        return;
+      }
+
+      const isPdf = ext === '.pdf';
       const contentType =
         ext === '.pdf'
           ? 'application/pdf'
@@ -1052,84 +1421,186 @@ async function startServer() {
           : 'image/jpeg';
 
       try {
-        const safeUid = (req.user?.uid || 'educator').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16);
-        const supaCfg = getSupabaseVideoConfig();
-        if (supaCfg.configured) {
-          try {
-            const supabase = createClient(supaCfg.url, supaCfg.serviceKey, {
-              auth: { persistSession: false, autoRefreshToken: false },
-            });
-            const objectPath = `materials/${safeUid}/${Date.now()}-${safeName}`;
-            const { error: putErr } = await supabase.storage
-              .from(supaCfg.bucket)
-              .upload(objectPath, file.buffer, {
-                contentType,
-                upsert: false,
-                cacheControl: '3600',
-              });
-            if (!putErr) {
-              const { data: pubData } = supabase.storage
-                .from(supaCfg.bucket)
-                .getPublicUrl(objectPath);
-              if (pubData?.publicUrl && pubData.publicUrl.length <= 490) {
-                res.json({
-                  url: pubData.publicUrl,
-                  fileName: file.originalname,
-                  materialType: isPdf ? 'pdf' : 'image',
-                });
-                return;
-              }
-            }
-          } catch {
-            // Fall through to local disk storage
-          }
+        const bucketName = supaCfg.buckets.materialsBucket;
+        const bucketIsPublic = await ensureStorageBucket({
+          bucketName,
+          isPublic: supaCfg.buckets.publicReads,
+          fileSizeLimit: 25 * 1024 * 1024,
+          allowedMimeTypes: Array.from(ALLOWED_MATERIAL_MIMES),
+        });
+
+        const safeUid = (req.user?.uid || 'educator').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+        const nonce = crypto.randomBytes(6).toString('hex');
+        const objectPath = `materials/${safeUid}/${Date.now()}-${nonce}-${safeName}`;
+
+        const { error: putErr } = await supabase.storage
+          .from(bucketName)
+          .upload(objectPath, file.buffer, {
+            contentType,
+            upsert: false,
+            cacheControl: '3600',
+          });
+
+        if (putErr) {
+          throw new Error(`Supabase material upload failed: ${putErr.message}`);
         }
 
-        const storedFileName = `${Date.now()}-${safeUid}-${safeName}`;
-        const destPath = path.join(MATERIALS_UPLOAD_DIR, storedFileName);
-        fs.writeFileSync(destPath, file.buffer);
+        const resolvedUrl = await resolveStorageAssetUrl(bucketName, objectPath, bucketIsPublic);
+
+        void supabase
+          .from('uploaded_assets')
+          .insert({
+            bucket: bucketName,
+            object_path: objectPath,
+            asset_kind: 'material',
+            original_name: file.originalname || safeName,
+            mime_type: contentType,
+            size_bytes: file.size,
+            uploaded_by_uid: req.user?.uid || safeUid,
+            public_url: resolvedUrl,
+          })
+          .then(() => undefined, () => undefined);
 
         res.json({
-          url: `/api/materials/file/${encodeURIComponent(storedFileName)}`,
-          fileName: file.originalname,
+          url: resolvedUrl,
+          objectPath,
+          bucket: bucketName,
+          fileName: file.originalname || safeName,
           materialType: isPdf ? 'pdf' : 'image',
         });
       } catch (error) {
-        console.error('Material upload failed:', error);
-        const msg = error instanceof Error ? error.message : 'Unable to save material file.';
+        console.error('[Storage] Material upload failed:', error instanceof Error ? error.message : error);
+        const msg = error instanceof Error ? error.message : 'Unable to upload material to Supabase Storage.';
         res.status(500).json({ error: msg });
       }
     });
   });
 
-  app.get('/api/materials/file/:fileName', (req, res) => {
+  app.delete('/api/materials/object', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.user?.role !== 'admin' && req.user?.role !== 'teacher') {
+      res.status(403).json({ error: 'Only teachers or administrators can delete uploaded resources.' });
+      return;
+    }
+
+    const supabase = getSupabaseAdminClient();
+    const supaCfg = getSupabaseServerConfig();
+    if (!supabase || !supaCfg.configured) {
+      res.status(503).json({ error: 'Supabase Storage is not configured.' });
+      return;
+    }
+
+    const { objectPath, bucket } = (req.body || {}) as { objectPath?: unknown; bucket?: unknown };
+    if (typeof objectPath !== 'string' || !objectPath.trim()) {
+      res.status(400).json({ error: 'objectPath is required.' });
+      return;
+    }
+
+    const cleanPath = objectPath.trim().replace(/^\/+/, '');
+    if (cleanPath.includes('..')) {
+      res.status(400).json({ error: 'Invalid objectPath.' });
+      return;
+    }
+
+    const targetBucket =
+      typeof bucket === 'string' &&
+      (bucket === supaCfg.buckets.materialsBucket || bucket === supaCfg.buckets.videosBucket)
+        ? bucket
+        : cleanPath.startsWith('videos/')
+        ? supaCfg.buckets.videosBucket
+        : supaCfg.buckets.materialsBucket;
+
+    if (req.user.role !== 'admin') {
+      const safeUid = req.user.uid.replace(/[^a-zA-Z0-9_-]/g, '');
+      const expectedPrefix = cleanPath.startsWith('videos/')
+        ? `videos/${safeUid}/`
+        : `materials/${safeUid}/`;
+      if (!cleanPath.startsWith(expectedPrefix)) {
+        res.status(403).json({ error: 'You can only delete resources you uploaded.' });
+        return;
+      }
+    }
+
+    const { error: removeErr } = await supabase.storage.from(targetBucket).remove([cleanPath]);
+    if (removeErr) {
+      res.status(500).json({ error: `Failed to delete object: ${removeErr.message}` });
+      return;
+    }
+
+    await supabase
+      .from('uploaded_assets')
+      .delete()
+      .eq('bucket', targetBucket)
+      .eq('object_path', cleanPath);
+
+    res.json({ deleted: true, bucket: targetBucket, objectPath: cleanPath });
+  });
+
+  // Legacy compatibility resolver for any existing /api/materials/file/:fileName records
+  app.get('/api/materials/file/:fileName', async (req, res) => {
     const fileName = req.params.fileName || '';
     if (!fileName || !/^[a-zA-Z0-9._-]+$/.test(fileName)) {
       res.status(400).json({ error: 'Invalid file name.' });
       return;
     }
-    const resolved = path.resolve(MATERIALS_UPLOAD_DIR, fileName);
-    if (!resolved.startsWith(MATERIALS_UPLOAD_DIR + path.sep) || !fs.existsSync(resolved)) {
-      res.status(404).json({ error: 'Material file not found.' });
-      return;
+
+    const supabase = getSupabaseAdminClient();
+    const supaCfg = getSupabaseServerConfig();
+    if (supabase && supaCfg.configured) {
+      try {
+        const { data: asset } = await supabase
+          .from('uploaded_assets')
+          .select('bucket, object_path, public_url')
+          .ilike('object_path', `%${fileName}`)
+          .limit(1)
+          .maybeSingle();
+
+        if (asset?.bucket && asset?.object_path) {
+          const url =
+            asset.public_url ||
+            (await resolveStorageAssetUrl(
+              asset.bucket,
+              asset.object_path,
+              supaCfg.buckets.publicReads
+            ));
+          res.redirect(302, url);
+          return;
+        }
+      } catch {
+        // Fall through to 404 or non-prod local check
+      }
     }
-    const ext = path.extname(fileName).toLowerCase();
-    const mime =
-      ext === '.pdf'
-        ? 'application/pdf'
-        : ext === '.png'
-        ? 'image/png'
-        : ext === '.webp'
-        ? 'image/webp'
-        : ext === '.gif'
-        ? 'image/gif'
-        : 'image/jpeg';
-    res.setHeader('Content-Type', mime);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
-    res.sendFile(resolved);
+
+    if (!isProductionRuntime()) {
+      const legacyDir = path.join(__dirname, 'uploads', 'materials');
+      const resolved = path.resolve(legacyDir, fileName);
+      if (resolved.startsWith(legacyDir + path.sep) && fs.existsSync(resolved)) {
+        const ext = path.extname(fileName).toLowerCase();
+        const mime =
+          ext === '.pdf'
+            ? 'application/pdf'
+            : ext === '.png'
+            ? 'image/png'
+            : ext === '.webp'
+            ? 'image/webp'
+            : ext === '.gif'
+            ? 'image/gif'
+            : 'image/jpeg';
+        res.setHeader('Content-Type', mime);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+        res.sendFile(resolved);
+        return;
+      }
+    }
+
+    res.status(404).json({
+      error: 'Material file not found. Re-upload this resource via Supabase Storage.',
+    });
   });
 
+  // =========================================================================
+  // Gemini AI Integration (Server-Side Only)
+  // =========================================================================
   // 1. Analyze individual learner or cohort performance using real DB metrics
   app.post('/api/gemini/analyze-performance', requireAuth, async (req: AuthedRequest, res) => {
     try {
@@ -1142,136 +1613,204 @@ async function startServer() {
         curriculumTopics,
         learningProgress,
         metrics,
-      } = req.body as {
-        learnerName: string;
-        grade: string;
-        schoolPhase?: string;
-        subjectName: string;
-        registeredSubjects?: string[];
-        curriculumTopics?: string[];
+      } = (req.body || {}) as {
+        learnerName?: unknown;
+        grade?: unknown;
+        schoolPhase?: unknown;
+        subjectName?: unknown;
+        registeredSubjects?: unknown;
+        curriculumTopics?: unknown;
         learningProgress?: { completedLessons?: number; totalLessons?: number };
-        metrics: {
-          assessmentScores: Array<{ title: string; score: number; total: number; percentage: number }>;
-          lessonCompletionRate: number;
-          attendanceRate: number;
-          pendingAssessments: number;
+        metrics?: {
+          assessmentScores?: Array<{ title: string; score: number; total: number; percentage: number }>;
+          lessonCompletionRate?: number;
+          attendanceRate?: number;
+          pendingAssessments?: number;
         };
       };
 
+      if (
+        typeof learnerName !== 'string' ||
+        !learnerName.trim() ||
+        typeof grade !== 'string' ||
+        !grade.trim() ||
+        typeof subjectName !== 'string' ||
+        !subjectName.trim() ||
+        !metrics ||
+        !Array.isArray(metrics.assessmentScores)
+      ) {
+        res.status(400).json({
+          error: 'learnerName, grade, subjectName, and metrics.assessmentScores are required.',
+        });
+        return;
+      }
+
       const ai = getGeminiClient();
       if (!ai) {
-        return res.status(503).json({
-          error: 'AI performance analysis is currently unavailable because the server Gemini key is not configured.',
+        res.status(503).json({
+          error:
+            'AI performance analysis is currently unavailable because GEMINI_API_KEY is not configured on the server.',
         });
+        return;
       }
+
+      const safeSubjects = Array.isArray(registeredSubjects)
+        ? registeredSubjects.filter((s): s is string => typeof s === 'string').slice(0, 20)
+        : [];
+      const safeTopics = Array.isArray(curriculumTopics)
+        ? curriculumTopics.filter((t): t is string => typeof t === 'string').slice(0, 25)
+        : [];
+      const safePhase = typeof schoolPhase === 'string' ? schoolPhase.slice(0, 60) : 'South African CAPS';
+
       const prompt = `You are an experienced South African CAPS curriculum educational specialist for Ithuteng Extra Lessons (Lawley 2, South Africa).
-Analyze the following REAL recorded performance data for ${learnerName} (${grade} · ${schoolPhase || 'South African CAPS'}) in ${subjectName}:
-- Registered Subjects: ${registeredSubjects?.length ? registeredSubjects.join(', ') : subjectName}
-- CAPS Curriculum Topics (${grade}): ${curriculumTopics?.length ? curriculumTopics.join('; ') : 'Core phase topics'}
-- Recorded Assessment Scores: ${JSON.stringify(metrics.assessmentScores)}
-- Lesson Completion Rate: ${metrics.lessonCompletionRate}%${learningProgress ? ` (${learningProgress.completedLessons ?? 0}/${learningProgress.totalLessons ?? 0} lessons completed)` : ''}
-- Attendance Rate: ${metrics.attendanceRate}%
-- Pending Assessments: ${metrics.pendingAssessments}
+Analyze the following REAL recorded performance data for ${learnerName.trim().slice(0, 120)} (${grade.trim().slice(0, 40)} · ${safePhase}) in ${subjectName.trim().slice(0, 120)}:
+- Registered Subjects: ${safeSubjects.length ? safeSubjects.join(', ') : subjectName}
+- CAPS Curriculum Topics (${grade}): ${safeTopics.length ? safeTopics.join('; ') : 'Core phase topics'}
+- Recorded Assessment Scores: ${JSON.stringify(metrics.assessmentScores.slice(0, 30))}
+- Lesson Completion Rate: ${Number(metrics.lessonCompletionRate ?? 0)}%${learningProgress ? ` (${learningProgress.completedLessons ?? 0}/${learningProgress.totalLessons ?? 0} lessons completed)` : ''}
+- Attendance Rate: ${Number(metrics.attendanceRate ?? 100)}%
+- Pending Assessments: ${Number(metrics.pendingAssessments ?? 0)}
 
 RULES:
 1. Base your analysis STRICTLY on the recorded metrics above. Never invent scores or facts.
-2. Tailor all recommendations strictly to ${grade} (${schoolPhase || 'CAPS'}) expectations in South Africa.
+2. Tailor all recommendations strictly to ${grade} (${safePhase}) expectations in South Africa.
 3. Never label a learner as a "failure". Use supportive educational framing.
 4. Choose statusLabel from ONLY: "Needs additional support", "Improving", "Performing well", "Requires teacher attention", "At risk of falling behind".
 5. Provide 3-4 concrete, actionable CAPS-aligned recommendations for the teacher/learner.
 6. Provide a warm, plain-language summary suitable for parents without jargon.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              statusLabel: { type: Type.STRING },
-              teacherSummary: { type: Type.STRING },
-              parentSummary: { type: Type.STRING },
-              recommendations: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
+      const response = await executeGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                statusLabel: { type: Type.STRING },
+                teacherSummary: { type: Type.STRING },
+                parentSummary: { type: Type.STRING },
+                recommendations: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
               },
+              required: ['statusLabel', 'teacherSummary', 'parentSummary', 'recommendations'],
             },
-            required: ['statusLabel', 'teacherSummary', 'parentSummary', 'recommendations'],
           },
-        },
-      });
+        })
+      );
 
-      const parsed = parseGeminiJson(response.text, '{}');
+      const parsed = parseGeminiJson<{
+        statusLabel?: string;
+        teacherSummary?: string;
+        parentSummary?: string;
+        recommendations?: string[];
+      }>(response.text, '{}');
+
+      if (!parsed.teacherSummary || !Array.isArray(parsed.recommendations)) {
+        res.status(502).json({ error: 'Gemini returned an incomplete analysis payload. Please retry.' });
+        return;
+      }
+
       res.json(parsed);
     } catch (error) {
-      console.error('Gemini analyze-performance error:', error);
-      const message = error instanceof Error ? error.message : 'AI analysis failed.';
-      res.status(500).json({ error: message });
+      console.error('[Gemini] analyze-performance error:', error instanceof Error ? error.message : error);
+      sendGeminiError(res, error, 'AI performance analysis failed.');
     }
   });
 
   // 2. Group / cohort AI insights for teachers & admins
   app.post('/api/gemini/group-insights', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.user?.role !== 'admin' && req.user?.role !== 'teacher') {
+      res.status(403).json({ error: 'Only teachers and administrators can generate cohort AI insights.' });
+      return;
+    }
+
     try {
-      const { scopeTitle, cohortSummary } = req.body as {
-        scopeTitle: string;
-        cohortSummary: unknown;
+      const { scopeTitle, cohortSummary } = (req.body || {}) as {
+        scopeTitle?: unknown;
+        cohortSummary?: unknown;
       };
+      if (typeof scopeTitle !== 'string' || !scopeTitle.trim() || !cohortSummary) {
+        res.status(400).json({ error: 'scopeTitle and cohortSummary are required.' });
+        return;
+      }
+
       const ai = getGeminiClient();
       if (!ai) {
-        return res.status(503).json({
-          error: 'AI cohort insights are currently unavailable because the server Gemini key is not configured.',
+        res.status(503).json({
+          error:
+            'AI cohort insights are currently unavailable because GEMINI_API_KEY is not configured on the server.',
         });
+        return;
       }
+
       const prompt = `You are an educational analytics specialist for Ithuteng Extra Lessons.
-Review this real cohort snapshot for "${scopeTitle}":
-${JSON.stringify(cohortSummary)}
+Review this real cohort snapshot for "${scopeTitle.trim().slice(0, 160)}":
+${JSON.stringify(cohortSummary).slice(0, 8000)}
 
 Produce 4 concise, explainable insights grounded strictly in the provided numbers (e.g., learners needing additional support, improving learners, outstanding assignments, lowest average subject) plus 3 suggested teacher actions. Never invent numbers.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              headline: { type: Type.STRING },
-              insights: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING },
-                    detail: { type: Type.STRING },
-                    category: { type: Type.STRING },
+      const response = await executeGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headline: { type: Type.STRING },
+                insights: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      detail: { type: Type.STRING },
+                      category: { type: Type.STRING },
+                    },
+                    required: ['title', 'detail', 'category'],
                   },
-                  required: ['title', 'detail', 'category'],
+                },
+                suggestedActions: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
                 },
               },
-              suggestedActions: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
+              required: ['headline', 'insights', 'suggestedActions'],
             },
-            required: ['headline', 'insights', 'suggestedActions'],
           },
-        },
-      });
+        })
+      );
 
-      const parsed = parseGeminiJson(response.text, '{}');
+      const parsed = parseGeminiJson<{
+        headline?: string;
+        insights?: Array<{ title: string; detail: string; category: string }>;
+        suggestedActions?: string[];
+      }>(response.text, '{}');
+
+      if (!parsed.headline || !Array.isArray(parsed.insights)) {
+        res.status(502).json({ error: 'Gemini returned an incomplete cohort insights payload. Please retry.' });
+        return;
+      }
+
       res.json(parsed);
     } catch (error) {
-      console.error('Gemini group-insights error:', error);
-      const message = error instanceof Error ? error.message : 'Cohort AI insights failed.';
-      res.status(500).json({ error: message });
+      console.error('[Gemini] group-insights error:', error instanceof Error ? error.message : error);
+      sendGeminiError(res, error, 'Cohort AI insights failed.');
     }
   });
 
   // 3. Generate Draft Assessment (saved as draft for teacher approval)
   app.post('/api/gemini/generate-assessment', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.user?.role !== 'admin' && req.user?.role !== 'teacher') {
+      res.status(403).json({ error: 'Only teachers and administrators can generate assessments.' });
+      return;
+    }
+
     try {
       const {
         subjectName,
@@ -1285,44 +1824,67 @@ Produce 4 concise, explainable insights grounded strictly in the provided number
         timeLimitMinutes,
         description,
         questionTypes,
-      } = req.body as {
-        subjectName: string;
-        grade: string;
-        schoolPhase?: string;
-        topic: string;
-        curriculumTopics?: string[];
-        difficulty: string;
-        questionCount: number;
-        totalMarks: number;
-        timeLimitMinutes?: number;
-        description?: string;
-        questionTypes: string[];
+      } = (req.body || {}) as {
+        subjectName?: unknown;
+        grade?: unknown;
+        schoolPhase?: unknown;
+        topic?: unknown;
+        curriculumTopics?: unknown;
+        difficulty?: unknown;
+        questionCount?: unknown;
+        totalMarks?: unknown;
+        timeLimitMinutes?: unknown;
+        description?: unknown;
+        questionTypes?: unknown;
       };
+
+      if (
+        typeof subjectName !== 'string' ||
+        !subjectName.trim() ||
+        typeof grade !== 'string' ||
+        !grade.trim() ||
+        typeof topic !== 'string' ||
+        !topic.trim()
+      ) {
+        res.status(400).json({ error: 'subjectName, grade, and topic are required.' });
+        return;
+      }
 
       const ai = getGeminiClient();
       if (!ai) {
-        return res.status(503).json({
-          error: 'AI assessment generation is currently unavailable because the server Gemini key is not configured.',
+        res.status(503).json({
+          error:
+            'AI assessment generation is currently unavailable because GEMINI_API_KEY is not configured on the server.',
         });
+        return;
       }
+
       const safeCount = Math.min(Math.max(Number(questionCount) || 5, 1), 15);
       const safeMarks = Math.min(Math.max(Number(totalMarks) || 20, 5), 200);
       const safeMinutes = Math.min(Math.max(Number(timeLimitMinutes) || 25, 5), 180);
       const safeDescription = typeof description === 'string' ? description.trim().slice(0, 1200) : '';
+      const safeDifficulty = typeof difficulty === 'string' && difficulty.trim() ? difficulty.trim().slice(0, 40) : 'Standard';
+      const safePhase = typeof schoolPhase === 'string' && schoolPhase.trim() ? schoolPhase.trim().slice(0, 60) : 'South African CAPS';
+      const safeTopics = Array.isArray(curriculumTopics)
+        ? curriculumTopics.filter((t): t is string => typeof t === 'string').slice(0, 20)
+        : [];
+      const safeTypes = Array.isArray(questionTypes) && questionTypes.length > 0
+        ? questionTypes.filter((t): t is string => typeof t === 'string').slice(0, 6)
+        : ['multiple_choice', 'true_false', 'short_answer', 'fill_blank'];
 
-      const prompt = `Create a draft South African CAPS-aligned ${difficulty} assessment for Ithuteng Extra Lessons.
-Subject: ${subjectName}
-School Phase: ${schoolPhase || 'South African CAPS'}
-Grade: ${grade}
-Requested Topic: ${topic}
-Grade CAPS Topics Reference: ${curriculumTopics?.length ? curriculumTopics.join('; ') : topic}
+      const prompt = `Create a draft South African CAPS-aligned ${safeDifficulty} assessment for Ithuteng Extra Lessons.
+Subject: ${subjectName.trim().slice(0, 120)}
+School Phase: ${safePhase}
+Grade: ${grade.trim().slice(0, 40)}
+Requested Topic: ${topic.trim().slice(0, 200)}
+Grade CAPS Topics Reference: ${safeTopics.length ? safeTopics.join('; ') : topic}
 Number of questions: ${safeCount}
 Target total marks: ${safeMarks}
 Target time limit: ${safeMinutes} minutes
-Allowed question types: ${questionTypes.join(', ')}
+Allowed question types: ${safeTypes.join(', ')}
 ${safeDescription ? `Teacher Description / Instructions to Follow:\n${safeDescription}\n` : ''}
 CRITICAL ACCURACY RULE:
-- Strictly match the reading level, vocabulary, mathematical complexity, and cognitive demand to South African CAPS ${grade} (${schoolPhase || 'CAPS'}).
+- Strictly match the reading level, vocabulary, mathematical complexity, and cognitive demand to South African CAPS ${grade} (${safePhase}).
 - Never include Senior/FET concepts in Foundation (Grade R-3) or Intermediate (Grade 4-6) drafts.${
         safeDescription
           ? '\n- Follow all specific focus areas, question styles, and constraints stated in the Teacher Description / Instructions above.'
@@ -1338,47 +1900,78 @@ For each question return:
 - marks (positive integer summing close to ${safeMarks})
 - explanation (brief step-by-step teaching explanation)`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              instructions: { type: Type.STRING },
-              questions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    type: { type: Type.STRING },
-                    prompt: { type: Type.STRING },
-                    options: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
+      const response = await executeGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                instructions: { type: Type.STRING },
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      type: { type: Type.STRING },
+                      prompt: { type: Type.STRING },
+                      options: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                      correctAnswer: { type: Type.STRING },
+                      marks: { type: Type.INTEGER },
+                      explanation: { type: Type.STRING },
                     },
-                    correctAnswer: { type: Type.STRING },
-                    marks: { type: Type.INTEGER },
-                    explanation: { type: Type.STRING },
+                    required: ['id', 'type', 'prompt', 'options', 'correctAnswer', 'marks', 'explanation'],
                   },
-                  required: ['id', 'type', 'prompt', 'options', 'correctAnswer', 'marks', 'explanation'],
                 },
               },
+              required: ['title', 'instructions', 'questions'],
             },
-            required: ['title', 'instructions', 'questions'],
           },
-        },
-      });
+        })
+      );
 
-      const parsed = parseGeminiJson(response.text, '{}');
+      const parsed = parseGeminiJson<{
+        title?: string;
+        instructions?: string;
+        questions?: Array<{
+          id?: string;
+          type?: string;
+          prompt?: string;
+          options?: string[];
+          correctAnswer?: string;
+          marks?: number;
+          explanation?: string;
+        }>;
+      }>(response.text, '{}');
+
+      if (!Array.isArray(parsed.questions) || parsed.questions.length === 0) {
+        res.status(502).json({
+          error: 'Gemini returned an empty or malformed assessment. Please try again.',
+        });
+        return;
+      }
+
+      parsed.questions = parsed.questions.map((q, idx) => ({
+        id: q.id || `q${idx + 1}`,
+        type: q.type || 'multiple_choice',
+        prompt: String(q.prompt || '').trim(),
+        options: Array.isArray(q.options) ? q.options : [],
+        correctAnswer: String(q.correctAnswer || '').trim(),
+        marks: Math.max(1, Math.round(Number(q.marks) || 1)),
+        explanation: String(q.explanation || '').trim(),
+      }));
+
       res.json(parsed);
     } catch (error) {
-      console.error('Gemini generate-assessment error:', error);
-      const message = error instanceof Error ? error.message : 'AI assessment generation failed.';
-      res.status(500).json({ error: message });
+      console.error('[Gemini] generate-assessment error:', error instanceof Error ? error.message : error);
+      sendGeminiError(res, error, 'AI assessment generation failed.');
     }
   });
 
@@ -1396,70 +1989,113 @@ For each question return:
         learningProgress,
         performanceContext,
         mode,
-      } = req.body as {
-        subjectName: string;
-        grade: string;
-        schoolPhase?: string;
-        question: string;
-        registeredSubjects?: string[];
-        curriculumTopics?: string[];
+      } = (req.body || {}) as {
+        subjectName?: unknown;
+        grade?: unknown;
+        schoolPhase?: unknown;
+        question?: unknown;
+        registeredSubjects?: unknown;
+        curriculumTopics?: unknown;
         assessmentHistory?: Array<{ title: string; percentage?: number }>;
         learningProgress?: { completedLessons?: number; totalLessons?: number };
-        performanceContext?: string;
-        mode: 'explain' | 'practice' | 'review_mistake';
+        performanceContext?: unknown;
+        mode?: unknown;
       };
+
+      if (typeof question !== 'string' || !question.trim()) {
+        res.status(400).json({ error: 'A question or topic is required.' });
+        return;
+      }
 
       const ai = getGeminiClient();
       if (!ai) {
-        return res.status(503).json({
-          error: 'AI study assistant is currently unavailable because the server Gemini key is not configured.',
+        res.status(503).json({
+          error:
+            'AI study assistant is currently unavailable because GEMINI_API_KEY is not configured on the server.',
         });
+        return;
       }
-      const prompt = `You are a friendly, encouraging study tutor at Ithuteng Extra Lessons (Lawley 2, South Africa).
-Learner Grade: ${grade}
-School Phase: ${schoolPhase || 'South African CAPS'}
-Subject: ${subjectName}
-Mode: ${mode}
-Registered Subjects: ${registeredSubjects?.length ? registeredSubjects.join(', ') : subjectName}
-CAPS Topics (${grade} ${subjectName}): ${curriculumTopics?.length ? curriculumTopics.join('; ') : 'Core phase topics'}
-${assessmentHistory?.length ? `Recent Assessment Scores: ${JSON.stringify(assessmentHistory)}` : ''}
-${learningProgress ? `Lesson Progress: ${learningProgress.completedLessons ?? 0}/${learningProgress.totalLessons ?? 0} lessons completed` : ''}
-${performanceContext ? `Performance context: ${performanceContext}` : ''}
 
-Learner message: "${question}"
+      const safeSubject = typeof subjectName === 'string' && subjectName.trim() ? subjectName.trim().slice(0, 120) : 'Mathematics';
+      const safeGrade = typeof grade === 'string' && grade.trim() ? grade.trim().slice(0, 40) : 'Grade 11';
+      const safePhase = typeof schoolPhase === 'string' && schoolPhase.trim() ? schoolPhase.trim().slice(0, 60) : 'South African CAPS';
+      const safeMode = mode === 'practice' || mode === 'review_mistake' ? mode : 'explain';
+      const safeQuestion = question.trim().slice(0, 2000);
+      const safeRegSubjects = Array.isArray(registeredSubjects)
+        ? registeredSubjects.filter((s): s is string => typeof s === 'string').slice(0, 20)
+        : [];
+      const safeTopics = Array.isArray(curriculumTopics)
+        ? curriculumTopics.filter((t): t is string => typeof t === 'string').slice(0, 25)
+        : [];
+      const safeHistory = Array.isArray(assessmentHistory) ? assessmentHistory.slice(0, 10) : [];
+      const safePerfContext =
+        typeof performanceContext === 'string' ? performanceContext.trim().slice(0, 500) : '';
+
+      const prompt = `You are a friendly, encouraging study tutor at Ithuteng Extra Lessons (Lawley 2, South Africa).
+Learner Grade: ${safeGrade}
+School Phase: ${safePhase}
+Subject: ${safeSubject}
+Mode: ${safeMode}
+Registered Subjects: ${safeRegSubjects.length ? safeRegSubjects.join(', ') : safeSubject}
+CAPS Topics (${safeGrade} ${safeSubject}): ${safeTopics.length ? safeTopics.join('; ') : 'Core phase topics'}
+${safeHistory.length ? `Recent Assessment Scores: ${JSON.stringify(safeHistory)}` : ''}
+${learningProgress ? `Lesson Progress: ${learningProgress.completedLessons ?? 0}/${learningProgress.totalLessons ?? 0} lessons completed` : ''}
+${safePerfContext ? `Performance context: ${safePerfContext}` : ''}
+
+Learner message: "${safeQuestion}"
 
 GUIDELINES:
-1. Match explanations strictly to South African CAPS ${grade} (${schoolPhase || 'CAPS'}) depth — simple, encouraging, concrete examples for Foundation Phase (Grade R-3), clear scaffolded steps for Intermediate/Senior Phase, and NSC exam precision for FET (Grade 10-12).
+1. Match explanations strictly to South African CAPS ${safeGrade} (${safePhase}) depth — simple, encouraging, concrete examples for Foundation Phase (Grade R-3), clear scaffolded steps for Intermediate/Senior Phase, and NSC exam precision for FET (Grade 10-12).
 2. Guide the learner step-by-step so they understand the underlying concept.
 3. If the learner appears to be pasting a graded test/exam question, do NOT just hand over a final answer; explain the method and walk through a similar practice example instead.
 4. Keep explanations warm, structured, clear, and culturally grounded for a South African learner.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-      });
+      const response = await executeGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+        })
+      );
 
-      res.json({ reply: response.text ?? 'Let us work through this step by step.' });
+      if (!response.text?.trim()) {
+        res.status(502).json({ error: 'Gemini returned an empty response. Please try again.' });
+        return;
+      }
+
+      res.json({ reply: response.text });
     } catch (error) {
-      console.error('Gemini tutor error:', error);
-      const message = error instanceof Error ? error.message : 'AI study assistant failed.';
-      res.status(500).json({ error: message });
+      console.error('[Gemini] tutor error:', error instanceof Error ? error.message : error);
+      sendGeminiError(res, error, 'AI study assistant failed.');
     }
   });
 
   // 5. AI-assisted chat moderation flagging (flags for review, never silently punishes)
   app.post('/api/gemini/moderate-chat', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      const { text, roomContext } = req.body as { text: string; roomContext?: string };
+      const { text, roomContext } = (req.body || {}) as { text?: unknown; roomContext?: unknown };
+      if (typeof text !== 'string' || !text.trim()) {
+        res.status(400).json({ error: 'Chat text is required for moderation.' });
+        return;
+      }
+
       const ai = getGeminiClient();
       if (!ai) {
-        return res.status(503).json({
-          error: 'AI chat moderation is currently unavailable because the server Gemini key is not configured.',
+        res.status(503).json({
+          error:
+            'AI chat moderation is currently unavailable because GEMINI_API_KEY is not configured on the server.',
         });
+        return;
       }
+
+      const safeText = text.trim().slice(0, 2000);
+      const safeContext =
+        typeof roomContext === 'string' && roomContext.trim()
+          ? roomContext.trim().slice(0, 120)
+          : 'Learning discussion';
+
       const prompt = `Evaluate this school learning platform chat message for safety and respectfulness.
-Room context: ${roomContext || 'Learning discussion'}
-Message: "${text}"
+Room context: ${safeContext}
+Message: "${safeText}"
 
 Flag ONLY if it contains inappropriate language, bullying, harassment, threats, or clear disruptive off-topic spam.
 Return JSON with:
@@ -1467,29 +2103,39 @@ Return JSON with:
 - reason (short neutral explanation if flagged, empty string otherwise)
 - suggestedWarning (respectful reminder if flagged, e.g. "Please keep this conversation respectful and focused on learning.")`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              flagged: { type: Type.BOOLEAN },
-              reason: { type: Type.STRING },
-              suggestedWarning: { type: Type.STRING },
+      const response = await executeGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                flagged: { type: Type.BOOLEAN },
+                reason: { type: Type.STRING },
+                suggestedWarning: { type: Type.STRING },
+              },
+              required: ['flagged', 'reason', 'suggestedWarning'],
             },
-            required: ['flagged', 'reason', 'suggestedWarning'],
           },
-        },
-      });
+        })
+      );
 
-      const parsed = parseGeminiJson(response.text, '{"flagged":false,"reason":"","suggestedWarning":""}');
-      res.json(parsed);
+      const parsed = parseGeminiJson<{
+        flagged?: boolean;
+        reason?: string;
+        suggestedWarning?: string;
+      }>(response.text, '{"flagged":false,"reason":"","suggestedWarning":""}');
+
+      res.json({
+        flagged: Boolean(parsed.flagged),
+        reason: typeof parsed.reason === 'string' ? parsed.reason : '',
+        suggestedWarning: typeof parsed.suggestedWarning === 'string' ? parsed.suggestedWarning : '',
+      });
     } catch (error) {
-      console.error('Gemini moderate-chat error:', error);
-      const message = error instanceof Error ? error.message : 'Moderation check failed.';
-      res.status(500).json({ error: message });
+      console.error('[Gemini] moderate-chat error:', error instanceof Error ? error.message : error);
+      sendGeminiError(res, error, 'Moderation check failed.');
     }
   });
 
@@ -1513,15 +2159,14 @@ Return JSON with:
         typeof (err as { status?: number }).status === 'number'
           ? (err as { status: number }).status
           : 500;
-      const message =
-        err instanceof Error ? err.message : 'Unexpected server error.';
+      const message = err instanceof Error ? err.message : 'Unexpected server error.';
       res.status(status).json({ error: message });
     }
   );
 
   const httpServer = http.createServer(app);
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!isProductionRuntime()) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -1535,19 +2180,45 @@ Return JSON with:
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    const indexHtmlPath = path.join(distPath, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(indexHtmlPath);
+      });
+    } else {
+      // Backend-only deployment on Render (frontend served separately on Vercel)
+      app.get('/', (_req, res) => {
+        res.json({
+          service: 'Ithuteng Extra Lessons LMS API',
+          status: 'ok',
+          health: '/api/health',
+        });
+      });
+      app.use((_req, res) => {
+        res.status(404).json({ error: 'Route not found on API backend.' });
+      });
+    }
   }
 
-  const port = 3000;
+  const port = Number(process.env.PORT) || 3000;
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Ithuteng Extra Lessons LMS running on http://0.0.0.0:${port}`);
   });
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[Server] Unhandled promise rejection:', reason instanceof Error ? reason.message : reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Server] Uncaught exception:', err.message);
+  if (isProductionRuntime()) {
+    process.exit(1);
+  }
+});
+
 startServer().catch((err) => {
-  console.error('Failed to start server:', err);
+  console.error('Failed to start server:', err instanceof Error ? err.message : err);
   process.exit(1);
 });

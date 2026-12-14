@@ -36,6 +36,7 @@ import type {
   UserRole,
 } from '../types/lms';
 import { auth, authFetch, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/apiClient';
 import {
   makeSafeId,
   sendChatMessageDoc,
@@ -108,7 +109,7 @@ export function ChatAndModerationView(props: ChatAndModerationProps) {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/health')
+    apiFetch('/api/health')
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { aiConfigured?: boolean } | null) => {
         if (active && d && typeof d.aiConfigured === 'boolean') {

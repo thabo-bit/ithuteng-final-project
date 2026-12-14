@@ -36,6 +36,7 @@ import type {
   UserProfile,
 } from '../types/lms';
 import { authFetch } from '../lib/firebase';
+import { parseApiJson, resolveMediaAssetUrl } from '../lib/apiClient';
 import { formatVideoEmbed } from '../services/firestoreService';
 import { GRADE_LEVELS, getPhaseForGrade } from '../data/capsCurriculum';
 
@@ -903,12 +904,12 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
                           method: 'POST',
                           body: fd,
                         });
-                        const data = (await res.json()) as {
+                        const data = await parseApiJson<{
                           url?: string;
                           fileName?: string;
                           materialType?: MaterialType;
                           error?: string;
-                        };
+                        }>(res, 'Material upload failed.');
                         if (!res.ok || !data.url) {
                           throw new Error(data.error || 'Material upload failed.');
                         }
@@ -963,7 +964,7 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
             </div>
             {lesFileUrl && /\.(png|jpg|jpeg|webp|gif)(\?|$)/i.test(lesFileUrl) && (
               <img
-                src={lesFileUrl}
+                src={resolveMediaAssetUrl(lesFileUrl)}
                 alt={lesFileName || 'Uploaded preview'}
                 className="max-h-40 rounded-xl border border-slate-200 object-contain bg-white"
               />
@@ -1052,7 +1053,10 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
                             method: 'POST',
                             body: fd,
                           });
-                          const data = (await res.json()) as { url?: string; fileName?: string; error?: string };
+                          const data = await parseApiJson<{ url?: string; fileName?: string; error?: string }>(
+                            res,
+                            'Video upload failed.'
+                          );
                           if (!res.ok || !data.url) {
                             throw new Error(data.error || 'Video upload failed.');
                           }
@@ -1689,14 +1693,15 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
               {activeLesson.content || 'Refer to the attached document, image, or video resource below.'}
             </div>
             {activeLesson.fileUrl && (() => {
+              const resolvedActiveFileUrl = resolveMediaAssetUrl(activeLesson.fileUrl);
               const isImageFile =
                 activeLesson.materialType === 'image' ||
                 /\.(png|jpg|jpeg|webp|gif)(\?|$)/i.test(
-                  `${activeLesson.fileUrl} ${activeLesson.fileName || ''}`
+                  `${resolvedActiveFileUrl} ${activeLesson.fileName || ''}`
                 );
               const isPdfFile =
                 activeLesson.materialType === 'pdf' ||
-                /\.pdf(\?|$)/i.test(`${activeLesson.fileUrl} ${activeLesson.fileName || ''}`);
+                /\.pdf(\?|$)/i.test(`${resolvedActiveFileUrl} ${activeLesson.fileName || ''}`);
               return (
                 <div className="space-y-3 rounded-xl border border-slate-200 p-4 bg-white">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1712,7 +1717,7 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
                       </span>
                     </span>
                     <a
-                      href={activeLesson.fileUrl}
+                      href={resolvedActiveFileUrl}
                       target="_blank"
                       rel="noreferrer"
                       download={activeLesson.fileName || undefined}
@@ -1724,7 +1729,7 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
                   </div>
                   {isImageFile && (
                     <img
-                      src={activeLesson.fileUrl}
+                      src={resolvedActiveFileUrl}
                       alt={activeLesson.fileName || activeLesson.title}
                       referrerPolicy="no-referrer"
                       className="w-full max-h-[420px] object-contain rounded-lg bg-slate-50 border border-slate-100"
@@ -1732,7 +1737,7 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
                   )}
                   {isPdfFile && (
                     <iframe
-                      src={activeLesson.fileUrl}
+                      src={resolvedActiveFileUrl}
                       title={activeLesson.fileName || activeLesson.title}
                       className="w-full h-[420px] rounded-lg border border-slate-200 bg-slate-50"
                     />

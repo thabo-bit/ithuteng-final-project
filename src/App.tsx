@@ -3348,6 +3348,25 @@ function LMSWorkspace() {
                     );
                   }
                 }
+                if (merged.email) {
+                  void authFetch('/api/auth/sync-directory-roles', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      members: [
+                        {
+                          uid: merged.authUid || merged.id,
+                          email: merged.email,
+                          fullName: merged.fullName,
+                          role: merged.role,
+                          grade: merged.grade,
+                          subjectIds: merged.subjectIds,
+                          teachingAssignments: merged.teachingAssignments,
+                          status: merged.status,
+                        },
+                      ],
+                    }),
+                  }).catch(() => undefined);
+                }
               }
               setDirectory((prev) =>
                 prev.map((d) => (d.id === id ? { ...d, ...partial } : d))
@@ -3363,6 +3382,20 @@ function LMSWorkspace() {
                 } catch {
                   // Ignore if no invite doc existed
                 }
+                void authFetch('/api/auth/sync-directory-roles', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    members: [
+                      {
+                        uid: existingMember.authUid || existingMember.id,
+                        email: existingMember.email,
+                        fullName: existingMember.fullName,
+                        role: existingMember.role,
+                        status: 'inactive',
+                      },
+                    ],
+                  }),
+                }).catch(() => undefined);
               }
               setDirectory((prev) => prev.filter((d) => d.id !== id));
               await logAudit('Deleted Account', existingMember?.fullName || id);

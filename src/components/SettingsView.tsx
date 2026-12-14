@@ -18,6 +18,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { authFetch, generateStrongPassword } from '../lib/firebase';
+import { parseApiJson } from '../lib/apiClient';
 import {
   refreshBackendJwt,
   subscribeBackendSession,
@@ -87,10 +88,12 @@ export function SettingsView({
     loading: boolean;
     configured: boolean;
     bucket: string;
+    materialsBucket: string;
   }>({
     loading: isStaff,
     configured: false,
-    bucket: 'Ithuteng',
+    bucket: 'ithuteng-videos',
+    materialsBucket: 'ithuteng-materials',
   });
 
   // Node.js JWT Session State
@@ -127,13 +130,20 @@ export function SettingsView({
     (async () => {
       try {
         const res = await authFetch('/api/videos/storage-status');
-        if (!res.ok) throw new Error('Unable to inspect video storage');
-        const data = (await res.json()) as { configured?: boolean; bucket?: string };
+        const data = await parseApiJson<{
+          configured?: boolean;
+          bucket?: string;
+          videosBucket?: string;
+          materialsBucket?: string;
+          error?: string;
+        }>(res, 'Unable to inspect video storage');
+        if (!res.ok) throw new Error(data.error || 'Unable to inspect video storage');
         if (!cancelled) {
           setStorageStatus({
             loading: false,
             configured: Boolean(data.configured),
-            bucket: data.bucket || 'Ithuteng',
+            bucket: data.videosBucket || data.bucket || 'ithuteng-videos',
+            materialsBucket: data.materialsBucket || 'ithuteng-materials',
           });
         }
       } catch {
@@ -183,7 +193,10 @@ export function SettingsView({
           password: customPasscode,
         }),
       });
-      const data = (await res.json()) as { error?: string; email?: string; role?: string };
+      const data = await parseApiJson<{ error?: string; email?: string; role?: string }>(
+        res,
+        'Failed to provision custom backend credentials.'
+      );
       if (!res.ok) {
         throw new Error(data.error || 'Failed to provision custom backend credentials.');
       }
@@ -785,10 +798,10 @@ export function SettingsView({
               </div>
               <div>
                 <h2 className="font-display font-semibold text-base text-[#26334A]">
-                  Supabase Video File Storage
+                  Supabase Storage (Materials &amp; Videos)
                 </h2>
                 <p className="text-xs text-slate-600 mt-1">
-                  Teachers and administrators can paste YouTube/Facebook links anytime, or upload MP4/WebM/MOV video files directly to Supabase Storage (bucket: <span className="font-mono">{storageStatus.bucket}</span>).
+                  Teachers and administrators can paste YouTube/Facebook links anytime, or upload PDFs/images (bucket: <span className="font-mono">{storageStatus.materialsBucket}</span>) and MP4/WebM/MOV videos (bucket: <span className="font-mono">{storageStatus.bucket}</span>) directly to Supabase Storage.
                 </p>
               </div>
             </div>
@@ -810,12 +823,12 @@ export function SettingsView({
           </div>
           {!storageStatus.loading && !storageStatus.configured && (
             <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
-              To enable direct video file uploads, set server secrets{' '}
+              To enable persistent database accounts and file uploads, set server environment variables{' '}
               <span className="font-mono font-semibold">SUPABASE_URL</span> and{' '}
               <span className="font-mono font-semibold">SUPABASE_SECRET_KEY</span> (or{' '}
               <span className="font-mono font-semibold">SUPABASE_SERVICE_ROLE_KEY</span>) and optional{' '}
-              <span className="font-mono font-semibold">SUPABASE_VIDEOS_BUCKET</span> (default:{' '}
-              <span className="font-mono font-semibold">Ithuteng</span>) in AI Studio Secrets. YouTube and Facebook lesson links work immediately.
+              <span className="font-mono font-semibold">SUPABASE_MATERIALS_BUCKET</span> /{' '}
+              <span className="font-mono font-semibold">SUPABASE_VIDEOS_BUCKET</span> on your backend server. YouTube and Facebook lesson links work immediately.
             </p>
           )}
         </div>
