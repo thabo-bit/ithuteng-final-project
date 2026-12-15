@@ -40,6 +40,105 @@ import { parseApiJson, resolveMediaAssetUrl } from '../lib/apiClient';
 import { formatVideoEmbed } from '../services/firestoreService';
 import { GRADE_LEVELS, getPhaseForGrade } from '../data/capsCurriculum';
 
+const DIRECT_SERVERLESS_UPLOAD_MAX_BYTES = 3.5 * 1024 * 1024;
+
+async function uploadAssetWithVercelFallback(
+  file: File,
+  kind: 'material' | 'video'
+): Promise<{
+  url: string;
+  fileName: string;
+  materialType?: MaterialType;
+}> {
+  const directEndpoint = kind === 'video' ? '/api/videos/upload' : '/api/materials/upload';
+  const formField = kind === 'video' ? 'video' : 'file';
+  const fallbackLabel = kind === 'video' ? 'Video upload failed.' : 'Material upload failed.';
+
+  if (file.size <= DIRECT_SERVERLESS_UPLOAD_MAX_BYTES) {
+    const fd = new FormData();
+    fd.append(formField, file);
+    const res = await authFetch(directEndpoint, { method: 'POST', body: fd });
+    if (res.status !== 413) {
+      const data = await parseApiJson<{
+        url?: string;
+        fileName?: string;
+        materialType?: MaterialType;
+        error?: string;
+      }>(res, fallbackLabel);
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || fallbackLabel);
+      }
+      return {
+        url: data.url,
+        fileName: data.fileName || file.name,
+        materialType: data.materialType,
+      };
+    }
+  }
+
+  // Signed direct upload to Supabase Storage (supports up to 150 MB videos / 25 MB PDFs on Vercel)
+  const signRes = await authFetch('/api/storage/signed-upload-url', {
+    method: 'POST',
+    body: JSON.stringify({
+      kind,
+      fileName: file.name,
+      contentType: file.type || (kind === 'video' ? 'video/mp4' : 'application/pdf'),
+      sizeBytes: file.size,
+    }),
+  });
+  const signData = await parseApiJson<{
+    signedUrl?: string;
+    objectPath?: string;
+    bucket?: string;
+    fileName?: string;
+    error?: string;
+  }>(signRes, fallbackLabel);
+
+  if (!signRes.ok || !signData.signedUrl || !signData.objectPath || !signData.bucket) {
+    throw new Error(signData.error || fallbackLabel);
+  }
+
+  const putRes = await fetch(signData.signedUrl, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': file.type || (kind === 'video' ? 'video/mp4' : 'application/octet-stream'),
+    },
+    body: file,
+  });
+
+  if (!putRes.ok) {
+    throw new Error(`Direct storage upload failed (HTTP ${putRes.status}).`);
+  }
+
+  const finalRes = await authFetch('/api/storage/finalize-upload', {
+    method: 'POST',
+    body: JSON.stringify({
+      bucket: signData.bucket,
+      objectPath: signData.objectPath,
+      assetKind: kind,
+      fileName: signData.fileName || file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+    }),
+  });
+  const finalData = await parseApiJson<{
+    url?: string;
+    fileName?: string;
+    materialType?: MaterialType;
+    error?: string;
+  }>(finalRes, fallbackLabel);
+
+  if (!finalRes.ok || !finalData.url) {
+    throw new Error(finalData.error || fallbackLabel);
+  }
+
+  return {
+    url: finalData.url,
+    fileName: finalData.fileName || file.name,
+    materialType: finalData.materialType,
+  };
+}
+
 interface SubjectsAndVideosProps {
   profile: UserProfile;
   subjects: Subject[];
@@ -914,21 +1013,7 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
                       setMaterialUploadError(null);
                       setUploadingMaterial(true);
                       try {
-                        const fd = new FormData();
-                        fd.append('file', file);
-                        const res = await authFetch('/api/materials/upload', {
-                          method: 'POST',
-                          body: fd,
-                        });
-                        const data = await parseApiJson<{
-                          url?: string;
-                          fileName?: string;
-                          materialType?: MaterialType;
-                          error?: string;
-                        }>(res, 'Material upload failed.');
-                        if (!res.ok || !data.url) {
-                          throw new Error(data.error || 'Material upload failed.');
-                        }
+                        const data = await uploadAssetWithVercelFallback(file, 'material');
                         const uploadedName = data.fileName || file.name;
                         const looksLikePdf =
                           data.materialType === 'pdf' ||
@@ -1063,19 +1148,7 @@ export function SubjectsAndVideosView(props: SubjectsAndVideosProps) {
                         setVideoUploadError(null);
                         setUploadingVideo(true);
                         try {
-                          const fd = new FormData();
-                          fd.append('video', file);
-                          const res = await authFetch('/api/videos/upload', {
-                            method: 'POST',
-                            body: fd,
-                          });
-                          const data = await parseApiJson<{ url?: string; fileName?: string; error?: string }>(
-                            res,
-                            'Video upload failed.'
-                          );
-                          if (!res.ok || !data.url) {
-                            throw new Error(data.error || 'Video upload failed.');
-                          }
+                          const data = await uploadAssetWithVercelFallback(file, 'video');
                           setLesVideoUrl(data.url);
                           setUploadedVideoName(data.fileName || file.name);
                           if (!lesType || lesType === 'lesson') {

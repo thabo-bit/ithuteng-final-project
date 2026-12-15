@@ -14,13 +14,16 @@ function isPlaceholderApiHost(hostname: string): boolean {
   return PLACEHOLDER_API_HOSTS.has(host) || host.includes('your-render-service');
 }
 
+let hasPlaceholderOrInvalidOverride = false;
+
 function validateApiBaseUrl(url: string): string {
   if (!url) return '';
   try {
     const parsed = new URL(url);
     if (isPlaceholderApiHost(parsed.hostname)) {
-      console.error(
-        `[API Client] VITE_API_BASE_URL is set to the placeholder "${parsed.hostname}". Replace it with your real Render backend URL.`
+      hasPlaceholderOrInvalidOverride = true;
+      console.warn(
+        `[API Client] Ignoring placeholder VITE_API_BASE_URL ("${parsed.hostname}"). Using same-origin /api routes instead.`
       );
       return '';
     }
@@ -28,10 +31,10 @@ function validateApiBaseUrl(url: string): string {
       return parsed.origin + parsed.pathname.replace(/\/+$/, '');
     }
   } catch {
-    // Ignore malformed base URL and warn in console
+    hasPlaceholderOrInvalidOverride = true;
   }
   console.warn(
-    '[API Client] VITE_API_BASE_URL is invalid. Expected an http(s) URL pointing to your live Render service.'
+    '[API Client] VITE_API_BASE_URL is invalid; falling back to same-origin /api routes.'
   );
   return '';
 }
@@ -43,21 +46,12 @@ export function getApiBaseUrl(): string {
 }
 
 export function isApiBaseConfigured(): boolean {
-  if (API_BASE_URL) return true;
-  if (typeof window === 'undefined') return true;
-  const host = window.location.hostname.toLowerCase();
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host.endsWith('.run.app')
-  );
+  // Same-origin /api/* works natively on Vercel, localhost, and AI Studio unless a broken override is set
+  return !hasPlaceholderOrInvalidOverride;
 }
 
 export function getApiMisconfigurationMessage(): string {
-  if (rawBaseUrl) {
-    return `VITE_API_BASE_URL ("${rawBaseUrl}") is a placeholder or invalid URL. Replace it in Vercel Environment Variables with your actual live Render service URL from the Render dashboard, then redeploy.`;
-  }
-  return 'Backend API URL (VITE_API_BASE_URL) is not configured for this deployed frontend. Set VITE_API_BASE_URL to your live Render service URL in Vercel Environment Variables and redeploy.';
+  return `VITE_API_BASE_URL in Vercel is still set to "${rawBaseUrl}". Everything now runs on Vercel — delete VITE_API_BASE_URL in Vercel Environment Variables and redeploy (requests are already falling back to Vercel /api).`;
 }
 
 export function resolveApiUrl(pathOrUrl: string): string {
@@ -79,21 +73,26 @@ export function resolveMediaAssetUrl(url?: string | null): string {
 }
 
 export async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T> {
-  if (res.status === 405 && !isApiBaseConfigured()) {
-    throw new Error(getApiMisconfigurationMessage());
+  if (res.status === 405 && !API_BASE_URL) {
+    throw new Error(
+      `${fallbackError} (HTTP 405 — ensure Vercel has deployed the /api serverless routes from the latest commit).`
+    );
   }
   const rawText = await res.text();
   try {
     return JSON.parse(rawText) as T;
   } catch {
+    if (res.status === 413) {
+      throw new Error('File exceeds the direct serverless upload size limit (4.5 MB).');
+    }
     if (res.status === 405) {
       throw new Error(
-        `${fallbackError} (HTTP 405 Method Not Allowed — ensure VITE_API_BASE_URL points to your Render Express backend URL and redeploy).`
+        `${fallbackError} (HTTP 405 Method Not Allowed — check /api deployment on Vercel).`
       );
     }
     if (rawText.trim().startsWith('<')) {
       throw new Error(
-        `${fallbackError} (HTTP ${res.status}: backend returned HTML instead of JSON. Check VITE_API_BASE_URL).`
+        `${fallbackError} (HTTP ${res.status}: server returned HTML instead of JSON. Check Vercel /api function logs and environment variables).`
       );
     }
     throw new Error(rawText.trim() || `${fallbackError} (HTTP ${res.status}).`);
